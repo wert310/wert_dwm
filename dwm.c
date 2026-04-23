@@ -507,6 +507,7 @@ void buttonpress(XEvent *e) {
         if(closehit) {
           closepressedclient = c;
           setborder(c, STATEAUTO(c));
+          grabbarcursor(c);
           XAllowEvents(dpy, AsyncPointer, ev->time);
           return;
         }
@@ -536,15 +537,42 @@ void buttonrelease(XEvent *e) {
   XButtonReleasedEvent *ev = &e->xbutton;
 
   fprintf(stderr,
-          "dwm release: win=0x%lx button=%u state=0x%x local=(%d,%d) root=(%d,%d) pressed=0x%lx\n",
+          "dwm release: win=0x%lx button=%u state=0x%x local=(%d,%d) root=(%d,%d) pressed=0x%lx hover=0x%lx\n",
           ev->window, ev->button, ev->state, ev->x, ev->y, ev->x_root, ev->y_root,
-          closepressedclient ? closepressedclient->win : 0);
+          closepressedclient ? closepressedclient->win : 0,
+          barcursorclient ? barcursorclient->win : 0);
   fflush(stderr);
-  if(ev->button != Button1 || !(c = closepressedclient))
+  if(ev->button != Button1)
     return;
 
-  closepressedclient = NULL;
-  setborder(c, STATEAUTO(c));
+  if((c = closepressedclient)) {
+    closepressedclient = NULL;
+    setborder(c, STATEAUTO(c));
+    if(ev->window == c->win) {
+      x = ev->x;
+      y = ev->y;
+    } else {
+      x = ev->x_root - c->x;
+      y = ev->y_root - c->y;
+    }
+    fprintf(stderr, "dwm release: close client=0x%lx local=(%d,%d) close=%d title=%d\n",
+            c->win, x, y, overclosebutton(c, x, y), overtitleregion(c, x, y));
+    fflush(stderr);
+    if(overclosebutton(c, x, y)) {
+      ungrabbarcursor();
+      killclient(NULL);
+      return;
+    }
+    if(overtitleregion(c, x, y))
+      grabbarcursor(c);
+    else
+      ungrabbarcursor();
+    return;
+  }
+
+  if(!(c = barcursorclient))
+    return;
+
   if(ev->window == c->win) {
     x = ev->x;
     y = ev->y;
@@ -552,14 +580,9 @@ void buttonrelease(XEvent *e) {
     x = ev->x_root - c->x;
     y = ev->y_root - c->y;
   }
-  fprintf(stderr, "dwm release: client=0x%lx local=(%d,%d) close=%d title=%d\n",
-          c->win, x, y, overclosebutton(c, x, y), overtitleregion(c, x, y));
+  fprintf(stderr, "dwm release: hover client=0x%lx local=(%d,%d) title=%d\n",
+          c->win, x, y, overtitleregion(c, x, y));
   fflush(stderr);
-  if(overclosebutton(c, x, y)) {
-    ungrabbarcursor();
-    killclient(NULL);
-    return;
-  }
   if(overtitleregion(c, x, y))
     grabbarcursor(c);
   else
@@ -964,6 +987,8 @@ void enternotify(XEvent *e) {
   focus(c);
 
 cursor:
+  if(closepressedclient)
+    return;
   if(c && overtitleregion(c, ev->x, ev->y))
     grabbarcursor(c);
   else
@@ -1237,6 +1262,8 @@ void grabbarcursor(Client *c) {
 
 void leavenotify(XEvent *e) {
   (void)e;
+  if(closepressedclient)
+    return;
   ungrabbarcursor();
 }
 
@@ -1400,6 +1427,8 @@ void motionnotify(XEvent *e) {
     grabbarcursor(c);
     return;
   }
+  if(closepressedclient)
+    return;
   ungrabbarcursor();
 }
 
