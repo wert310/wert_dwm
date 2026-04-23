@@ -1566,6 +1566,10 @@ unsigned long multiplycolor(unsigned long col, double fact) {
 
 void setshape(Client *c) {
   XRectangle r;
+
+  if(c->w <= 0 || c->h <= 0)
+    return;
+
   r.x = -1;
   r.y = (int) -borderpx;
   r.width = c->w + 2;
@@ -1577,6 +1581,10 @@ void setborder(Client *c, enum BorderType state) {
   GC gc = XCreateGC(dpy, c->win, 0, NULL);
   XWindowAttributes wa;
   XGetWindowAttributes(dpy, c->win, &wa);
+
+  if(c->w <= 0 || c->h <= 0)
+    return;
+
   Pixmap border = XCreatePixmap(dpy, c->win, c->w + 2*c->bw, c->h + 2*c->bw, wa.depth);
 
   XSetForeground(dpy, gc, dc.norm[ColBorder]);
