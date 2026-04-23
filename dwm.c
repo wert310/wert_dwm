@@ -172,6 +172,7 @@ static void arrangemon(Monitor *m);
 static void attach(Client *c);
 static void attachstack(Client *c);
 static void buttonpress(XEvent *e);
+static void buttonrelease(XEvent *e);
 static void checkotherwm(void);
 static void cleanup(void);
 static void cleanupmon(Monitor *mon);
@@ -206,6 +207,11 @@ static void incnmaster(const Arg *arg);
 static void initfont(const char *fontstr);
 static void keypress(XEvent *e);
 static void killclient(const Arg *arg);
+static void grabbarcursor(Client *c);
+static void leavenotify(XEvent *e);
+static void ungrabbarcursor(void);
+static Bool overclosebutton(Client *c, int x, int y);
+static Bool overtitleregion(Client *c, int x, int y);
 static void manage(Window w, XWindowAttributes *wa);
 static void mappingnotify(XEvent *e);
 static void maprequest(XEvent *e);
@@ -277,6 +283,7 @@ static int (*xerrorxlib)(Display *, XErrorEvent *);
 static unsigned int numlockmask = 0;
 static void (*handler[LASTEvent]) (XEvent *) = {
   [ButtonPress] = buttonpress,
+  [ButtonRelease] = buttonrelease,
   [ClientMessage] = clientmessage,
   [ConfigureRequest] = configurerequest,
   [ConfigureNotify] = configurenotify,
@@ -285,6 +292,7 @@ static void (*handler[LASTEvent]) (XEvent *) = {
   [Expose] = expose,
   [FocusIn] = focusin,
   [KeyPress] = keypress,
+  [LeaveNotify] = leavenotify,
   [MappingNotify] = mappingnotify,
   [MapRequest] = maprequest,
   [MotionNotify] = motionnotify,
@@ -293,6 +301,9 @@ static void (*handler[LASTEvent]) (XEvent *) = {
 };
 static Atom wmatom[WMLast], netatom[NetLast];
 static Bool running = True;
+static Bool barcursorgrabbed = False;
+static Client *barcursorclient = NULL;
+static Client *closepressedclient = NULL;
 static Cursor cursor[CurLast];
 static Display *dpy;
 static DC dc;
@@ -447,9 +458,15 @@ void buttonpress(XEvent *e) {
   unsigned int i, x, click;
   Arg arg = {0};
   Client *c;
+  Bool closehit;
+  Bool wasfocused;
   Monitor *m;
   XButtonPressedEvent *ev = &e->xbutton;
 
+  fprintf(stderr,
+          "dwm click: win=0x%lx button=%u state=0x%x local=(%d,%d) root=(%d,%d)\n",
+          ev->window, ev->button, ev->state, ev->x, ev->y, ev->x_root, ev->y_root);
+  fflush(stderr);
   click = ClkRootWin;
   /* focus monitor if necessary */
   if((m = wintomon(ev->window)) && m != selmon) {
@@ -474,13 +491,79 @@ void buttonpress(XEvent *e) {
       click = ClkWinTitle;
   }
   else if((c = wintoclient(ev->window))) {
+    wasfocused = c == selmon->sel;
     focus(c);
+    if(ev->button == Button1 && CLEANMASK(ev->state) == 0) {
+      if(overtitleregion(c, ev->x, ev->y)) {
+        closehit = overclosebutton(c, ev->x, ev->y);
+        fprintf(stderr, "dwm click: title-hit client=0x%lx close=%d local=(%d,%d)\n",
+                c->win, closehit, ev->x, ev->y);
+        fflush(stderr);
+        if(closepressedclient && closepressedclient != c) {
+          Client *oldc = closepressedclient;
+          closepressedclient = NULL;
+          setborder(oldc, STATEAUTO(oldc));
+        }
+        if(closehit) {
+          closepressedclient = c;
+          setborder(c, STATEAUTO(c));
+          XAllowEvents(dpy, AsyncPointer, ev->time);
+          return;
+        }
+        grabbarcursor(c);
+        return;
+      }
+      if(wasfocused) {
+        fprintf(stderr, "dwm click: replay client=0x%lx\n", c->win);
+        fflush(stderr);
+        XAllowEvents(dpy, ReplayPointer, ev->time);
+        return;
+      }
+    }
     click = ClkClientWin;
   }
+  fprintf(stderr, "dwm click: dispatch click=%u\n", click);
+  fflush(stderr);
   for(i = 0; i < LENGTH(buttons); i++)
     if(click == buttons[i].click && buttons[i].func && buttons[i].button == ev->button
        && CLEANMASK(buttons[i].mask) == CLEANMASK(ev->state))
       buttons[i].func(click == ClkTagBar && buttons[i].arg.i == 0 ? &arg : &buttons[i].arg);
+}
+
+void buttonrelease(XEvent *e) {
+  Client *c;
+  int x, y;
+  XButtonReleasedEvent *ev = &e->xbutton;
+
+  fprintf(stderr,
+          "dwm release: win=0x%lx button=%u state=0x%x local=(%d,%d) root=(%d,%d) pressed=0x%lx\n",
+          ev->window, ev->button, ev->state, ev->x, ev->y, ev->x_root, ev->y_root,
+          closepressedclient ? closepressedclient->win : 0);
+  fflush(stderr);
+  if(ev->button != Button1 || !(c = closepressedclient))
+    return;
+
+  closepressedclient = NULL;
+  setborder(c, STATEAUTO(c));
+  if(ev->window == c->win) {
+    x = ev->x;
+    y = ev->y;
+  } else {
+    x = ev->x_root - c->x;
+    y = ev->y_root - c->y;
+  }
+  fprintf(stderr, "dwm release: client=0x%lx local=(%d,%d) close=%d title=%d\n",
+          c->win, x, y, overclosebutton(c, x, y), overtitleregion(c, x, y));
+  fflush(stderr);
+  if(overclosebutton(c, x, y)) {
+    ungrabbarcursor();
+    killclient(NULL);
+    return;
+  }
+  if(overtitleregion(c, x, y))
+    grabbarcursor(c);
+  else
+    ungrabbarcursor();
 }
 
 void checkotherwm(void) {
@@ -877,8 +960,14 @@ void enternotify(XEvent *e) {
     selmon = m;
   }
   else if(!c || c == selmon->sel)
-    return;
+    goto cursor;
   focus(c);
+
+cursor:
+  if(c && overtitleregion(c, ev->x, ev->y))
+    grabbarcursor(c);
+  else
+    ungrabbarcursor();
 }
 
 void expose(XEvent *e) {
@@ -1043,6 +1132,9 @@ void grabbuttons(Client *c, Bool focused) {
                         buttons[i].mask | modifiers[j],
                         c->win, False, BUTTONMASK,
                         GrabModeAsync, GrabModeSync, None, None);
+      for(j = 0; j < LENGTH(modifiers); j++)
+        XGrabButton(dpy, Button1, modifiers[j], c->win, False,
+                    BUTTONMASK, GrabModeSync, GrabModeAsync, None, None);
     }
     else
       XGrabButton(dpy, AnyButton, AnyModifier, c->win, False,
@@ -1128,6 +1220,34 @@ void keypress(XEvent *e) {
       keys[i].func(&(keys[i].arg));
 }
 
+void grabbarcursor(Client *c) {
+  if(!c)
+    return;
+  if(barcursorgrabbed && barcursorclient == c)
+    return;
+  ungrabbarcursor();
+  if(XGrabPointer(dpy, c->win, False,
+                  ButtonPressMask|ButtonReleaseMask|PointerMotionMask|EnterWindowMask|LeaveWindowMask,
+                  GrabModeAsync, GrabModeAsync, None, cursor[CurNormal],
+                  CurrentTime) == GrabSuccess) {
+    barcursorgrabbed = True;
+    barcursorclient = c;
+  }
+}
+
+void leavenotify(XEvent *e) {
+  (void)e;
+  ungrabbarcursor();
+}
+
+void ungrabbarcursor(void) {
+  if(!barcursorgrabbed)
+    return;
+  XUngrabPointer(dpy, CurrentTime);
+  barcursorgrabbed = False;
+  barcursorclient = NULL;
+}
+
 void killclient(const Arg *arg) {
   if(!selmon->sel)
     return;
@@ -1140,6 +1260,26 @@ void killclient(const Arg *arg) {
     XSetErrorHandler(xerror);
     XUngrabServer(dpy);
   }
+}
+
+Bool overclosebutton(Client *c, int x, int y) {
+  int cb_w, cb_x, cb_y;
+
+  if(!c)
+    return False;
+  cb_w = titlepx + 3;
+  cb_x = c->w - cb_w;
+  cb_y = -c->bw + 1;
+  return y < 0 && x >= cb_x && x < cb_x + cb_w && y >= cb_y && y < cb_y + titlepx;
+}
+
+Bool overtitleregion(Client *c, int x, int y) {
+  int title_y;
+
+  if(!c)
+    return False;
+  title_y = -c->bw + 1;
+  return y < 0 && x >= 0 && x < c->w && y >= title_y && y < title_y + titlepx;
 }
 
 void manage(Window w, XWindowAttributes *wa) {
@@ -1191,7 +1331,8 @@ void manage(Window w, XWindowAttributes *wa) {
   updatewindowtype(c);
   updatesizehints(c);
   updatewmhints(c);
-  XSelectInput(dpy, w, EnterWindowMask|FocusChangeMask|PropertyChangeMask|StructureNotifyMask);
+  XSelectInput(dpy, w, EnterWindowMask|LeaveWindowMask|PointerMotionMask
+               |FocusChangeMask|PropertyChangeMask|StructureNotifyMask);
   grabbuttons(c, False);
   if(!c->isfloating)
     c->isfloating = c->oldstate = trans != None || c->isfixed;
@@ -1245,15 +1386,21 @@ void monocle(Monitor *m) {
 void motionnotify(XEvent *e) {
   static Monitor *mon = NULL;
   Monitor *m;
+  Client *c;
   XMotionEvent *ev = &e->xmotion;
 
-  if(ev->window != root)
-    return;
-  if((m = recttomon(ev->x_root, ev->y_root, 1, 1)) != mon && mon) {
-    selmon = m;
-    focus(NULL);
+  if(ev->window == root) {
+    if((m = recttomon(ev->x_root, ev->y_root, 1, 1)) != mon && mon) {
+      selmon = m;
+      focus(NULL);
+    }
+    mon = m;
   }
-  mon = m;
+  else if((c = wintoclient(ev->window)) && overtitleregion(c, ev->x, ev->y)) {
+    grabbarcursor(c);
+    return;
+  }
+  ungrabbarcursor();
 }
 
 void moveresize(const Arg *arg) {
@@ -1614,13 +1761,37 @@ void setborder(Client *c, enum BorderType state) {
   XDrawLine(dpy, border, gc, tb+1, c->h+c->bw+1, tb+1,  c->h+c->bw+1+tb-1);
   XSetForeground(dpy, gc, multiplycolor(color[ColBG], 1.55));
   XDrawLine(dpy, border, gc, tb+2, c->h+c->bw+1, tb+2,  c->h+c->bw+1+tb-1);
+  // Title bar close button (same size as icon square)
+  int cb_w = tb + 3;
+  int cb_x = c->w - cb_w;
+  int cb_y = c->h + c->bw + 1;
+  unsigned long cb_dark = multiplycolor(color[ColBG], c == closepressedclient ? 1.55 : 0.5);
+  unsigned long cb_light = multiplycolor(color[ColBG], c == closepressedclient ? 0.5 : 1.55);
+  // Close button separator line (copy of icon square style)
+  XSetForeground(dpy, gc, cb_dark);
+  XDrawLine(dpy, border, gc, cb_x, cb_y, cb_x, cb_y + tb - 2);
+  XSetForeground(dpy, gc, dc.norm[ColBorder]);
+  XDrawLine(dpy, border, gc, cb_x + 1, cb_y, cb_x + 1, cb_y + tb - 1);
+  XSetForeground(dpy, gc, cb_light);
+  XDrawLine(dpy, border, gc, cb_x + 2, cb_y, cb_x + 2, cb_y + tb - 1);
+  // Close button X (thick cross, centered, same color as title text)
+  int x_margin = 5;
+  int x_size = tb - 2 * x_margin - 1;
+  int x_x = cb_x + (cb_w - x_size) / 2;
+  int x_y = cb_y + (tb - x_size) / 2;
+  XSetForeground(dpy, gc, color[ColFG]);
+  XDrawLine(dpy, border, gc, x_x, x_y, x_x + x_size, x_y + x_size);
+  XDrawLine(dpy, border, gc, x_x + 1, x_y, x_x + x_size + 1, x_y + x_size);
+  XDrawLine(dpy, border, gc, x_x + x_size, x_y, x_x, x_y + x_size);
+  XDrawLine(dpy, border, gc, x_x + x_size + 1, x_y, x_x + 1, x_y + x_size);
   // Title bar float mark
   if (c->isfloating) {
+    int float_x = cb_x - tb + 2;
     XSetForeground(dpy, gc, multiplycolor(color[ColBG], 1.55));
-    XDrawRectangle(dpy, border, gc, c->w-tb+2, c->h +c->bw + (tb/2)-2, 4, 4);
+    XDrawRectangle(dpy, border, gc, float_x, c->h +c->bw + (tb/2)-2, 4, 4);
     XSetForeground(dpy, gc, multiplycolor(color[ColBG], 0.5));
-    XDrawLine(dpy, border, gc, c->w-tb+2, c->h +c->bw + (tb/2)+2, c->w-tb+6, c->h +c->bw + (tb/2)+2);
-    XDrawLine(dpy, border, gc, c->w-tb+6, c->h +c->bw + (tb/2)+2, c->w-tb+6, c->h +c->bw + (tb/2)-2);
+    XDrawLine(dpy, border, gc, float_x, c->h +c->bw + (tb/2)+2, float_x + 4, c->h +c->bw + (tb/2)+2);
+    XDrawLine(dpy, border, gc, float_x + 4, c->h +c->bw + (tb/2)+2, float_x + 4, c->h +c->bw + (tb/2)-2);
   }
   // Bottom bar
   int bh = bottompx;
@@ -2017,6 +2188,8 @@ void toggleview(const Arg *arg) {
 void unfocus(Client *c, Bool setfocus) {
   if(!c)
     return;
+  if(closepressedclient == c)
+    closepressedclient = NULL;
   grabbuttons(c, False);
   //XSetWindowBorder(dpy, c->win, dc.norm[ColBorder]);
   setborder(c, StateNormal);
@@ -2028,6 +2201,10 @@ void unmanage(Client *c, Bool destroyed) {
   Monitor *m = c->mon;
   XWindowChanges wc;
 
+  if(closepressedclient == c)
+    closepressedclient = NULL;
+  if(barcursorclient == c)
+    ungrabbarcursor();
   /* The server grab construct avoids race conditions. */
   detach(c);
   detachstack(c);
