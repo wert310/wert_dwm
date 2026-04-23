@@ -43,7 +43,7 @@ static const Layout layouts[] = {
   /* symbol     arrange function */
   { "[]=",      tile },
   { "[M]",      monocle },
-  // { "<><",      NULL }, // no layout -> floating
+  { "<><",      NULL }, // no layout -> floating
 };
 
 /* scratchpad */
@@ -72,6 +72,7 @@ static Key keys[] = {
   { MODKEY|ShiftMask,             XK_Return,           spawn,          {.v = termcmd } },
   { MODKEY|ControlMask,           XK_t,                spawn,          {.v = termcmd } },
   { 0,                            XK_F10,              togglescratch,  {.v = scratchpadcmd } },
+  { 0,                            XK_Menu,              togglescratch,  {.v = scratchpadcmd } },
   { MODKEY,                       XK_o,                spawn,          CMD("networkmanager_dmenu") },
   { MODKEY,                       XK_F12,              spawn,          CMD("systemctl", "suspend") },
   { MODKEY,                       XK_F5,               spawn,          CMD("xbacklight", "-8") },
@@ -124,7 +125,7 @@ static Key keys[] = {
 static Button buttons[] = {
   /* click                event mask      button          function        argument */
   { ClkLtSymbol,          0,              Button1,        setlayout,      {0} },
-  { ClkLtSymbol,          0,              Button3,        setlayout,      {.v = &layouts[1]} },
+  { ClkLtSymbol,          0,              Button3,        setlayout,      {.v = &layouts[2]} },
   { ClkWinTitle,          0,              Button2,        zoom,           {0} },
   { ClkStatusText,        0,              Button2,        spawn,          {.v = termcmd } },
   { ClkClientWin,         MODKEY,         Button1,        movemouse,      {0} },
