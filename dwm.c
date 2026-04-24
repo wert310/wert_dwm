@@ -463,10 +463,10 @@ void buttonpress(XEvent *e) {
   Monitor *m;
   XButtonPressedEvent *ev = &e->xbutton;
 
-  fprintf(stderr,
-          "dwm click: win=0x%lx button=%u state=0x%x local=(%d,%d) root=(%d,%d)\n",
-          ev->window, ev->button, ev->state, ev->x, ev->y, ev->x_root, ev->y_root);
-  fflush(stderr);
+  // fprintf(stderr,
+  //         "dwm click: win=0x%lx button=%u state=0x%x local=(%d,%d) root=(%d,%d)\n",
+  //         ev->window, ev->button, ev->state, ev->x, ev->y, ev->x_root, ev->y_root);
+  // fflush(stderr);
   click = ClkRootWin;
   /* focus monitor if necessary */
   if((m = wintomon(ev->window)) && m != selmon) {
@@ -496,9 +496,9 @@ void buttonpress(XEvent *e) {
     if(ev->button == Button1 && CLEANMASK(ev->state) == 0) {
       if(overtitleregion(c, ev->x, ev->y)) {
         closehit = overclosebutton(c, ev->x, ev->y);
-        fprintf(stderr, "dwm click: title-hit client=0x%lx close=%d local=(%d,%d)\n",
-                c->win, closehit, ev->x, ev->y);
-        fflush(stderr);
+        // fprintf(stderr, "dwm click: title-hit client=0x%lx close=%d local=(%d,%d)\n",
+        //         c->win, closehit, ev->x, ev->y);
+        // fflush(stderr);
         if(closepressedclient && closepressedclient != c) {
           Client *oldc = closepressedclient;
           closepressedclient = NULL;
@@ -515,16 +515,16 @@ void buttonpress(XEvent *e) {
         return;
       }
       if(wasfocused) {
-        fprintf(stderr, "dwm click: replay client=0x%lx\n", c->win);
-        fflush(stderr);
+        // fprintf(stderr, "dwm click: replay client=0x%lx\n", c->win);
+        // fflush(stderr);
         XAllowEvents(dpy, ReplayPointer, ev->time);
         return;
       }
     }
     click = ClkClientWin;
   }
-  fprintf(stderr, "dwm click: dispatch click=%u\n", click);
-  fflush(stderr);
+  // fprintf(stderr, "dwm click: dispatch click=%u\n", click);
+  // fflush(stderr);
   for(i = 0; i < LENGTH(buttons); i++)
     if(click == buttons[i].click && buttons[i].func && buttons[i].button == ev->button
        && CLEANMASK(buttons[i].mask) == CLEANMASK(ev->state))
@@ -536,12 +536,12 @@ void buttonrelease(XEvent *e) {
   int x, y;
   XButtonReleasedEvent *ev = &e->xbutton;
 
-  fprintf(stderr,
-          "dwm release: win=0x%lx button=%u state=0x%x local=(%d,%d) root=(%d,%d) pressed=0x%lx hover=0x%lx\n",
-          ev->window, ev->button, ev->state, ev->x, ev->y, ev->x_root, ev->y_root,
-          closepressedclient ? closepressedclient->win : 0,
-          barcursorclient ? barcursorclient->win : 0);
-  fflush(stderr);
+  // fprintf(stderr,
+  //         "dwm release: win=0x%lx button=%u state=0x%x local=(%d,%d) root=(%d,%d) pressed=0x%lx hover=0x%lx\n",
+  //         ev->window, ev->button, ev->state, ev->x, ev->y, ev->x_root, ev->y_root,
+  //         closepressedclient ? closepressedclient->win : 0,
+  //         barcursorclient ? barcursorclient->win : 0);
+  // fflush(stderr);
   if(ev->button != Button1)
     return;
 
@@ -555,9 +555,9 @@ void buttonrelease(XEvent *e) {
       x = ev->x_root - c->x;
       y = ev->y_root - c->y;
     }
-    fprintf(stderr, "dwm release: close client=0x%lx local=(%d,%d) close=%d title=%d\n",
-            c->win, x, y, overclosebutton(c, x, y), overtitleregion(c, x, y));
-    fflush(stderr);
+    // fprintf(stderr, "dwm release: close client=0x%lx local=(%d,%d) close=%d title=%d\n",
+    //         c->win, x, y, overclosebutton(c, x, y), overtitleregion(c, x, y));
+    // fflush(stderr);
     if(overclosebutton(c, x, y)) {
       ungrabbarcursor();
       killclient(NULL);
@@ -580,9 +580,9 @@ void buttonrelease(XEvent *e) {
     x = ev->x_root - c->x;
     y = ev->y_root - c->y;
   }
-  fprintf(stderr, "dwm release: hover client=0x%lx local=(%d,%d) title=%d\n",
-          c->win, x, y, overtitleregion(c, x, y));
-  fflush(stderr);
+  // fprintf(stderr, "dwm release: hover client=0x%lx local=(%d,%d) title=%d\n",
+  //         c->win, x, y, overtitleregion(c, x, y));
+  // fflush(stderr);
   if(overtitleregion(c, x, y))
     grabbarcursor(c);
   else
@@ -1803,16 +1803,28 @@ void setborder(Client *c, enum BorderType state) {
   XDrawLine(dpy, border, gc, cb_x + 1, cb_y, cb_x + 1, cb_y + tb - 1);
   XSetForeground(dpy, gc, cb_light);
   XDrawLine(dpy, border, gc, cb_x + 2, cb_y, cb_x + 2, cb_y + tb - 1);
+  if (c == closepressedclient) {
+    XSetForeground(dpy, gc, cb_light);
+    XDrawLine(dpy, border, gc, cb_x + 2, cb_y, c->w - 1, cb_y);
+    XSetForeground(dpy, gc, cb_dark);
+    XDrawLine(dpy, border, gc, cb_x + 2, cb_y + tb - 1, c->w - 1, cb_y + tb - 1);
+    XDrawLine(dpy, border, gc, c->w - 1, cb_y, c->w - 1, cb_y + tb - 1);
+  }
   // Close button X (thick cross, centered, same color as title text)
-  int x_margin = 5;
-  int x_size = tb - 2 * x_margin - 1;
-  int x_x = cb_x + (cb_w - x_size) / 2;
-  int x_y = cb_y + (tb - x_size) / 2;
+  int x_margin = 4;
+  int x_box_x = cb_x + 3;
+  int x_span = tb - 2 * x_margin;
+  int x0 = x_box_x + (tb - x_span) / 2;
+  int y0 = cb_y + (tb - x_span) / 2;
+  int x1 = x0 + x_span - 2;
+  int y1 = y0 + x_span - 2;
+  int diag_len = MIN(x1 - x0, y1 - y0);
   XSetForeground(dpy, gc, color[ColFG]);
-  XDrawLine(dpy, border, gc, x_x, x_y, x_x + x_size, x_y + x_size);
-  XDrawLine(dpy, border, gc, x_x + 1, x_y, x_x + x_size + 1, x_y + x_size);
-  XDrawLine(dpy, border, gc, x_x + x_size, x_y, x_x, x_y + x_size);
-  XDrawLine(dpy, border, gc, x_x + x_size + 1, x_y, x_x + 1, x_y + x_size);
+  /* Thin diagonal XDrawLine rasterization differs across X servers. */
+  for (int i = 0; i <= diag_len; ++i) {
+    XFillRectangle(dpy, border, gc, x0 + i, y0 + i, 2, 1);
+    XFillRectangle(dpy, border, gc, x1 - i, y0 + i, 2, 1);
+  }
   // Title bar float mark
   if (c->isfloating) {
     int float_x = cb_x - tb + 2;
