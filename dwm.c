@@ -613,6 +613,10 @@ void buttonpress(XEvent *e) {
         return;
       }
     }
+    if(c->isdock && ev->button == Button1 && CLEANMASK(ev->state) == 0) {
+      XAllowEvents(dpy, ReplayPointer, ev->time);
+      return;
+    }
     click = ClkClientWin;
   }
   // fprintf(stderr, "dwm click: dispatch click=%u\n", click);
@@ -1117,10 +1121,10 @@ void focus(Client *c) {
       selmon = c->mon;
     if(c->isurgent)
       clearurgent(c);
+    grabbuttons(c, True);
     if(!c->isdock) {
       detachstack(c);
       attachstack(c);
-      grabbuttons(c, True);
       setborder(c, StateFocused);
       setfocus(c);
     }
@@ -1436,6 +1440,10 @@ void manage(Window w, XWindowAttributes *wa) {
     c->bw = 0;
     c->tags = ~0;
     c->isfloating = True;
+    
+    XWindowChanges wc;
+    wc.border_width = 0;
+    XConfigureWindow(dpy, w, CWBorderWidth, &wc);
     
     updatetitle(c);
     updatesizehints(c);
@@ -2382,7 +2390,8 @@ void unfocus(Client *c, Bool setfocus) {
     closepressedclient = NULL;
   grabbuttons(c, False);
   //XSetWindowBorder(dpy, c->win, dc.norm[ColBorder]);
-  setborder(c, StateNormal);
+  if (!c->isdock)
+    setborder(c, StateNormal);
   if(setfocus)
     XSetInputFocus(dpy, root, RevertToPointerRoot, CurrentTime);
 }
