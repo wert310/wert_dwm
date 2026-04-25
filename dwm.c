@@ -502,11 +502,9 @@ Bool isdockapp(Client *c) {
 }
 
 void updatedockpos(Monitor *m) {
-  // Save original window area on first call
-  if(m->ww_org == 0) {
-    m->ww_org = m->ww;
-    m->wx_org = m->wx;
-  }
+  // Always initialize from physical monitor size
+  m->ww_org = m->mw;
+  m->wx_org = m->mx;
   
   // Count dockapps
   int dockcount = 0;
@@ -517,9 +515,11 @@ void updatedockpos(Monitor *m) {
   // Only reduce window area if there are dockapps
   if(dockcount > 0) {
     m->dockw = 64;
-    m->dockh = m->wh;
-    m->dockx = m->wx_org + m->ww_org - m->dockw;
-    m->docky = m->wy;
+    m->dockh = m->mh;
+    // Calculate dock X directly from physical monitor width
+    m->dockx = m->mx + m->mw - m->dockw;
+    // Calculate dock Y from monitor origin, not from wy (which may be stale)
+    m->docky = m->my + (m->showbar && m->topbar ? bh : 0);
     
     // Reduce window area for tiling (not for bar)
     m->ww = m->ww_org - m->dockw;
@@ -542,6 +542,8 @@ void arrangedock(Monitor *m) {
   
   for(c = m->dock; c; c = c->docknext) {
     c->bw = 0;
+    c->x = m->dockx;
+    c->y = y;
     XMoveResizeWindow(dpy, c->win, m->dockx, y, 64, 64);
     XMapWindow(dpy, c->win);
     y += 64;
@@ -1115,9 +1117,9 @@ void focus(Client *c) {
       selmon = c->mon;
     if(c->isurgent)
       clearurgent(c);
-    detachstack(c);
-    attachstack(c);
     if(!c->isdock) {
+      detachstack(c);
+      attachstack(c);
       grabbuttons(c, True);
       setborder(c, StateFocused);
       setfocus(c);
@@ -1846,11 +1848,15 @@ void sendmon(Client *c, Monitor *m) {
     return;
   
   if(c->isdock) {
+    Monitor *oldmon = c->mon;
     detachdock(c);
     c->mon = m;
     attachdock(c);
-    updatedockpos(c->mon);
-    arrangedock(c->mon);
+    // updatebarpos(m);
+    updatedockpos(oldmon);
+    updatedockpos(m);
+    arrangedock(oldmon);
+    arrangedock(m);
     focus(NULL);
     arrange(NULL);
     return;
@@ -1891,12 +1897,16 @@ void setshape(Client *c) {
 }
 
 void setborder(Client *c, enum BorderType state) {
-  GC gc = XCreateGC(dpy, c->win, 0, NULL);
   XWindowAttributes wa;
-  XGetWindowAttributes(dpy, c->win, &wa);
-
+  
+  // Check if window is still valid before proceeding
+  if(!XGetWindowAttributes(dpy, c->win, &wa))
+    return;
+  
   if(c->w <= 0 || c->h <= 0)
     return;
+  
+  GC gc = XCreateGC(dpy, c->win, 0, NULL);
 
   Pixmap border = XCreatePixmap(dpy, c->win, c->w + 2*c->bw, c->h + 2*c->bw, wa.depth);
 
@@ -2264,7 +2274,7 @@ void tag(const Arg *arg) {
 }
 
 void tagmon(const Arg *arg) {
-  if(!selmon->sel || selmon->sel->isdock || !mons->next)
+  if(!selmon->sel || !mons->next)
     return;
   sendmon(selmon->sel, dirtomon(arg->i));
 }
