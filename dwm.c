@@ -51,7 +51,7 @@
 #define CLEANMASK(mask)         (mask & ~(numlockmask|LockMask) & (ShiftMask|ControlMask|Mod1Mask|Mod2Mask|Mod3Mask|Mod4Mask|Mod5Mask))
 #define INTERSECT(x,y,w,h,m)    (MAX(0, MIN((x)+(w),(m)->wx+(m)->ww) - MAX((x),(m)->wx)) \
                                  * MAX(0, MIN((y)+(h),(m)->wy+(m)->wh) - MAX((y),(m)->wy)))
-#define ISVISIBLE(C)            ((C->tags & C->mon->tagset[C->mon->seltags]))
+#define ISVISIBLE(C)            ((C->isdock) || (C->tags & C->mon->tagset[C->mon->seltags]))
 #define LENGTH(X)               (sizeof X / sizeof X[0])
 #define MAX(A, B)               ((A) > (B) ? (A) : (B))
 #define MIN(A, B)               ((A) < (B) ? (A) : (B))
@@ -99,8 +99,10 @@ struct Client {
   int bw, oldbw;
   unsigned int tags;
   Bool isfixed, isfloating, isurgent, neverfocus, oldstate, isfullscreen;
+  Bool isdock;
   Client *next;
   Client *snext;
+  Client *docknext;
   Monitor *mon;
   Window win;
 };
@@ -141,6 +143,8 @@ struct Monitor {
   int by;               /* bar geometry */
   int mx, my, mw, mh;   /* screen size */
   int wx, wy, ww, wh;   /* window area  */
+  int wx_org, ww_org;   /* original window area (without dock) */
+  int dockx, docky, dockw, dockh;
   unsigned int seltags;
   unsigned int sellt;
   unsigned int tagset[2];
@@ -149,6 +153,7 @@ struct Monitor {
   Client *clients;
   Client *sel;
   Client *stack;
+  Client *dock;
   Monitor *next;
   Window barwin;
   const Layout *lt[2];
@@ -170,7 +175,9 @@ static Bool applysizehints(Client *c, int *x, int *y, int *w, int *h, Bool inter
 static void arrange(Monitor *m);
 static void arrangemon(Monitor *m);
 static void attach(Client *c);
+static void attachdock(Client *c);
 static void attachstack(Client *c);
+static void detachdock(Client *c);
 static void buttonpress(XEvent *e);
 static void buttonrelease(XEvent *e);
 static void checkotherwm(void);
@@ -184,11 +191,13 @@ static void configurerequest(XEvent *e);
 static Monitor *createmon(void);
 static void destroynotify(XEvent *e);
 static void detach(Client *c);
+static void detachdock(Client *c);
 static void detachstack(Client *c);
 static void die(const char *errstr, ...);
 static Monitor *dirtomon(int dir);
 static void drawbar(Monitor *m);
 static void drawbars(void);
+static Bool isdockapp(Client *c);
 static void drawsquare(Bool filled, Bool empty, Bool invert, unsigned long col[ColLast]);
 static void drawtext(const char *text, unsigned long col[ColLast], Bool invert);
 static void enternotify(XEvent *e);
@@ -213,6 +222,8 @@ static void ungrabbarcursor(void);
 static Bool overclosebutton(Client *c, int x, int y);
 static Bool overtitleregion(Client *c, int x, int y);
 static void manage(Window w, XWindowAttributes *wa);
+static void arrangedock(Monitor *m);
+static void updatedockpos(Monitor *m);
 static void mappingnotify(XEvent *e);
 static void maprequest(XEvent *e);
 static void monocle(Monitor *m);
@@ -329,6 +340,12 @@ struct NumTags { char limitexceeded[LENGTH(tags) > 31 ? -1 : 1]; };
 
 /* function implementations */
 void applyrules(Client *c) {
+  if(c->isdock) {
+    c->isfloating = True;
+    c->tags = ~0;
+    return;
+  }
+  
   const char *class, *instance;
   unsigned int i;
   const Rule *r;
@@ -427,10 +444,14 @@ Bool applysizehints(Client *c, int *x, int *y, int *w, int *h, Bool interact) {
 }
 
 void arrange(Monitor *m) {
-  if(m)
+  if(m) {
     showhide(m->stack);
-  else for(m = mons; m; m = m->next)
+    arrangedock(m);
+  }
+  else for(m = mons; m; m = m->next) {
          showhide(m->stack);
+         arrangedock(m);
+       }
   if(m)
     arrangemon(m);
   else for(m = mons; m; m = m->next)
@@ -452,6 +473,79 @@ void attach(Client *c) {
 void attachstack(Client *c) {
   c->snext = c->mon->stack;
   c->mon->stack = c;
+}
+
+void attachdock(Client *c) {
+  c->docknext = c->mon->dock;
+  c->mon->dock = c;
+}
+
+void detachdock(Client *c) {
+  Client **tc;
+  for(tc = &c->mon->dock; *tc && *tc != c; tc = &(*tc)->docknext);
+  *tc = c->docknext;
+  c->docknext = NULL;
+}
+
+Bool isdockapp(Client *c) {
+  XWMHints *wmh;
+  
+  if(!(wmh = XGetWMHints(dpy, c->win)))
+    return False;
+  
+  Bool has_icon = (wmh->flags & IconWindowHint) && wmh->icon_window != None;
+  Bool is_small = (c->w <= 64 && c->h <= 64);
+  
+  XFree(wmh);
+  
+  return has_icon && is_small;
+}
+
+void updatedockpos(Monitor *m) {
+  // Save original window area on first call
+  if(m->ww_org == 0) {
+    m->ww_org = m->ww;
+    m->wx_org = m->wx;
+  }
+  
+  // Count dockapps
+  int dockcount = 0;
+  Client *c;
+  for(c = m->dock; c; c = c->docknext)
+    dockcount++;
+  
+  // Only reduce window area if there are dockapps
+  if(dockcount > 0) {
+    m->dockw = 64;
+    m->dockh = m->wh;
+    m->dockx = m->wx_org + m->ww_org - m->dockw;
+    m->docky = m->wy;
+    
+    // Reduce window area for tiling (not for bar)
+    m->ww = m->ww_org - m->dockw;
+    m->wx = m->wx_org;
+  } else {
+    m->dockw = 0;
+    m->dockh = 0;
+    m->dockx = 0;
+    m->docky = 0;
+    
+    // Restore full window area
+    m->ww = m->ww_org;
+    m->wx = m->wx_org;
+  }
+}
+
+void arrangedock(Monitor *m) {
+  Client *c;
+  int y = m->docky;
+  
+  for(c = m->dock; c; c = c->docknext) {
+    c->bw = 0;
+    XMoveResizeWindow(dpy, c->win, m->dockx, y, 64, 64);
+    XMapWindow(dpy, c->win);
+    y += 64;
+  }
 }
 
 void buttonpress(XEvent *e) {
@@ -492,13 +586,11 @@ void buttonpress(XEvent *e) {
   }
   else if((c = wintoclient(ev->window))) {
     wasfocused = c == selmon->sel;
-    focus(c);
-    if(ev->button == Button1 && CLEANMASK(ev->state) == 0) {
+    if(!c->isdock)
+      focus(c);
+    if(ev->button == Button1 && CLEANMASK(ev->state) == 0 && !c->isdock) {
       if(overtitleregion(c, ev->x, ev->y)) {
         closehit = overclosebutton(c, ev->x, ev->y);
-        // fprintf(stderr, "dwm click: title-hit client=0x%lx close=%d local=(%d,%d)\n",
-        //         c->win, closehit, ev->x, ev->y);
-        // fflush(stderr);
         if(closepressedclient && closepressedclient != c) {
           Client *oldc = closepressedclient;
           closepressedclient = NULL;
@@ -515,8 +607,6 @@ void buttonpress(XEvent *e) {
         return;
       }
       if(wasfocused) {
-        // fprintf(stderr, "dwm click: replay client=0x%lx\n", c->win);
-        // fflush(stderr);
         XAllowEvents(dpy, ReplayPointer, ev->time);
         return;
       }
@@ -602,9 +692,16 @@ void cleanup(void) {
   Arg a = {.ui = ~0};
   Layout foo = { "", NULL };
   Monitor *m;
+  Client *c;
 
   view(&a);
   selmon->lt[selmon->sellt] = &foo;
+  for(m = mons; m; m = m->next) {
+    while(m->dock) {
+      c = m->dock;
+      unmanage(c, False);
+    }
+  }
   for(m = mons; m; m = m->next)
     while(m->stack)
       unmanage(m->stack, False);
@@ -704,7 +801,7 @@ void configurenotify(XEvent *e) {
       dc.drawable = XCreatePixmap(dpy, root, sw, bh, DefaultDepth(dpy, screen));
       updatebars();
       for(m = mons; m; m = m->next)
-        XMoveResizeWindow(dpy, m->barwin, m->wx, m->by, m->ww, bh);
+        XMoveResizeWindow(dpy, m->barwin, m->wx_org, m->by, m->ww_org, bh);
       focus(NULL);
       arrange(NULL);
     }
@@ -779,20 +876,19 @@ Monitor *createmon(void) {
   m->lt[0] = &layouts[0];
   m->lt[1] = &layouts[1 % LENGTH(layouts)];
   strncpy(m->ltsymbol, layouts[0].symbol, sizeof m->ltsymbol);
+  m->dock = NULL;
+  m->dockx = m->docky = m->dockw = m->dockh = 0;
+  m->wx_org = m->ww_org = 0;
 
   if(!(m->pertag = (Pertag *)calloc(1, sizeof(Pertag))))
     die("fatal: could not malloc() %u bytes\n", sizeof(Pertag));
   m->pertag->curtag = m->pertag->prevtag = 1;
   for(i=0; i <= LENGTH(tags); i++) {
-    /* init nmaster */
     m->pertag->nmasters[i] = m->nmaster;
-    /* init mfacts */
     m->pertag->mfacts[i] = m->mfact;
-    /* init layouts */
     m->pertag->ltidxs[i][0] = m->lt[0];
     m->pertag->ltidxs[i][1] = m->lt[1];
     m->pertag->sellts[i] = m->sellt;
-    /* init showbar */
     m->pertag->showbars[i] = m->showbar;
   }
 
@@ -856,7 +952,7 @@ void drawbar(Monitor *m) {
   Client *c;
 
   XSetForeground(dpy, dc.gc, dc.norm[ColBorder]);
-  XFillRectangle(dpy, dc.drawable, dc.gc, 0, 0, m->ww, bh+2);
+  XFillRectangle(dpy, dc.drawable, dc.gc, 0, 0, m->ww_org, bh+2);
 
   for(c = m->clients; c; c = c->next) {
     occ |= c->tags;
@@ -888,10 +984,10 @@ void drawbar(Monitor *m) {
   x = dc.x;
   /* status is drawn on all monitors */
   dc.w = TEXTW(stext);
-  dc.x = m->ww - dc.w -1;
+  dc.x = m->ww_org - dc.w -1;
   if(dc.x < x) {
     dc.x = x;
-    dc.w = m->ww - x;
+    dc.w = m->ww_org - x;
   }
   drawtext(stext, dc.norm, False);
   // // Line under status
@@ -909,7 +1005,7 @@ void drawbar(Monitor *m) {
     else
       drawtext(NULL, dc.norm, False);
   }
-  XCopyArea(dpy, dc.drawable, m->barwin, dc.gc, 0, 0, m->ww, bh, 0, 0);
+  XCopyArea(dpy, dc.drawable, m->barwin, dc.gc, 0, 0, m->ww_org, bh, 0, 0);
   XSync(dpy, False);
 }
 
@@ -982,8 +1078,11 @@ void enternotify(XEvent *e) {
     unfocus(selmon->sel, True);
     selmon = m;
   }
-  else if(!c || c == selmon->sel)
+  else if(!c || c == selmon->sel) {
+    if(!c && selmon->sel && selmon->sel->isdock)
+      focus(NULL);
     goto cursor;
+  }
   focus(c);
 
 cursor:
@@ -1004,9 +1103,11 @@ void expose(XEvent *e) {
 }
 
 void focus(Client *c) {
-  if(!c || !ISVISIBLE(c))
-    for(c = selmon->stack; c && !ISVISIBLE(c); c = c->snext);
-  /* was if(selmon->sel) */
+  if(!c || !ISVISIBLE(c)) {
+    for(c = selmon->stack; c && (!ISVISIBLE(c) || c->isdock); c = c->snext);
+    if(c && c->isdock)
+      c = NULL;
+  }
   if(selmon->sel && selmon->sel != c)
     unfocus(selmon->sel, False);
   if(c) {
@@ -1016,10 +1117,11 @@ void focus(Client *c) {
       clearurgent(c);
     detachstack(c);
     attachstack(c);
-    grabbuttons(c, True);
-    //XSetWindowBorder(dpy, c->win, dc.sel[ColBorder]);
-    setborder(c, StateFocused);
-    setfocus(c);
+    if(!c->isdock) {
+      grabbuttons(c, True);
+      setborder(c, StateFocused);
+      setfocus(c);
+    }
   }
   else
     XSetInputFocus(dpy, root, RevertToPointerRoot, CurrentTime);
@@ -1317,15 +1419,8 @@ void manage(Window w, XWindowAttributes *wa) {
   if(!(c = calloc(1, sizeof(Client))))
     die("fatal: could not malloc() %u bytes\n", sizeof(Client));
   c->win = w;
-  updatetitle(c);
-  if(XGetTransientForHint(dpy, w, &trans) && (t = wintoclient(trans))) {
-    c->mon = t->mon;
-    c->tags = t->tags;
-  }
-  else {
-    c->mon = selmon;
-    applyrules(c);
-  }
+  c->mon = selmon;
+  
   /* geometry */
   c->x = c->oldx = wa->x;
   c->y = c->oldy = wa->y;
@@ -1333,12 +1428,42 @@ void manage(Window w, XWindowAttributes *wa) {
   c->h = c->oldh = wa->height;
   c->oldbw = wa->border_width;
 
+  c->isdock = isdockapp(c);
+  
+  if(c->isdock) {
+    c->bw = 0;
+    c->tags = ~0;
+    c->isfloating = True;
+    
+    updatetitle(c);
+    updatesizehints(c);
+    updatewmhints(c);
+    XSelectInput(dpy, w, EnterWindowMask|LeaveWindowMask|PointerMotionMask
+                 |FocusChangeMask|PropertyChangeMask|StructureNotifyMask);
+    
+    attachdock(c);
+    updatedockpos(c->mon);
+    arrange(c->mon);
+    XMapWindow(dpy, c->win);
+    arrangedock(c->mon);
+    drawbars();
+    return;
+  }
+  
+  updatetitle(c);
+  if(XGetTransientForHint(dpy, w, &trans) && (t = wintoclient(trans))) {
+    c->mon = t->mon;
+    c->tags = t->tags;
+  }
+  else {
+    applyrules(c);
+  }
+  
   if(c->x + WIDTH(c) > c->mon->mx + c->mon->mw)
     c->x = c->mon->mx + c->mon->mw - WIDTH(c);
   if(c->y + HEIGHT(c) > c->mon->my + c->mon->mh)
     c->y = c->mon->my + c->mon->mh - HEIGHT(c);
   c->x = MAX(c->x, c->mon->mx);
-  /* only fix client y-offset, if the client center might cover the bar */
   c->y = MAX(c->y, ((c->mon->by == c->mon->my) && (c->x + (c->w / 2) >= c->mon->wx)
                     && (c->x + (c->w / 2) < c->mon->wx + c->mon->ww)) ? bh : c->mon->my);
   c->bw = borderpx;
@@ -1352,9 +1477,7 @@ void manage(Window w, XWindowAttributes *wa) {
 
   wc.border_width = c->bw;
   XConfigureWindow(dpy, w, CWBorderWidth, &wc);
-  //XSetWindowBorder(dpy, w, dc.norm[ColBorder]);
-  //setborder(c, StateNormal);
-  configure(c); /* propagates border_width, if size doesn't change */
+  configure(c);
   updatewindowtype(c);
   updatesizehints(c);
   updatewmhints(c);
@@ -1367,7 +1490,7 @@ void manage(Window w, XWindowAttributes *wa) {
     XRaiseWindow(dpy, c->win);
   attach(c);
   attachstack(c);
-  XMoveResizeWindow(dpy, c->win, c->x + 2 * sw, c->y, c->w, c->h); /* some windows require this */
+  XMoveResizeWindow(dpy, c->win, c->x + 2 * sw, c->y, c->w, c->h);
   setclientstate(c, NormalState);
   if (c->mon == selmon)
     unfocus(selmon->sel, False);
@@ -1436,7 +1559,7 @@ void moveresize(const Arg *arg) {
   XEvent ev;
   Monitor *m = selmon;
 
-  if(!(m->sel && arg && arg->v))
+  if(!(m->sel && arg && arg->v) || m->sel->isdock)
     return;
   if(m->lt[m->sellt]->arrange && !m->sel->isfloating)
     togglefloating(NULL);
@@ -1456,7 +1579,7 @@ void movemouse(const Arg *arg) {
   Monitor *m;
   XEvent ev;
 
-  if(!(c = selmon->sel))
+  if(!(c = selmon->sel) || c->isdock)
     return;
   restack(selmon);
   ocx = c->x;
@@ -1505,11 +1628,13 @@ void movemouse(const Arg *arg) {
 }
 
 Client *nexttiled(Client *c) {
-  for(; c && (c->isfloating || !ISVISIBLE(c)); c = c->next);
+  for(; c && (c->isfloating || !ISVISIBLE(c) || c->isdock); c = c->next);
   return c;
 }
 
 void pop(Client *c) {
+  if(c->isdock)
+    return;
   detach(c);
   attach(c);
   focus(c);
@@ -1617,7 +1742,7 @@ void resizemouse(const Arg *arg) {
   Monitor *m;
   XEvent ev;
 
-  if(!(c = selmon->sel))
+  if(!(c = selmon->sel) || c->isdock)
     return;
   restack(selmon);
   ocx = c->x;
@@ -1719,11 +1844,23 @@ void scan(void) {
 void sendmon(Client *c, Monitor *m) {
   if(c->mon == m)
     return;
+  
+  if(c->isdock) {
+    detachdock(c);
+    c->mon = m;
+    attachdock(c);
+    updatedockpos(c->mon);
+    arrangedock(c->mon);
+    focus(NULL);
+    arrange(NULL);
+    return;
+  }
+  
   unfocus(c, True);
   detach(c);
   detachstack(c);
   c->mon = m;
-  c->tags = m->tagset[m->seltags]; /* assign tags of target monitor */
+  c->tags = m->tagset[m->seltags];
   attach(c);
   attachstack(c);
   focus(NULL);
@@ -2119,15 +2256,15 @@ void spawn(const Arg *arg) {
 }
 
 void tag(const Arg *arg) {
-  if(selmon->sel && arg->ui & TAGMASK) {
-    selmon->sel->tags = arg->ui & TAGMASK;
-    focus(NULL);
-    arrange(selmon);
-  }
+  if(!selmon->sel || selmon->sel->isdock || !(arg->ui & TAGMASK))
+    return;
+  selmon->sel->tags = arg->ui & TAGMASK;
+  focus(NULL);
+  arrange(selmon);
 }
 
 void tagmon(const Arg *arg) {
-  if(!selmon->sel || !mons->next)
+  if(!selmon->sel || selmon->sel->isdock || !mons->next)
     return;
   sendmon(selmon->sel, dirtomon(arg->i));
 }
@@ -2170,12 +2307,12 @@ void tile(Monitor *m) {
 void togglebar(const Arg *arg) {
   selmon->showbar = selmon->pertag->showbars[selmon->pertag->curtag] = !selmon->showbar;
   updatebarpos(selmon);
-  XMoveResizeWindow(dpy, selmon->barwin, selmon->wx, selmon->by, selmon->ww, bh);
+  XMoveResizeWindow(dpy, selmon->barwin, selmon->wx_org, selmon->by, selmon->ww_org, bh);
   arrange(selmon);
 }
 
 void togglefloating(const Arg *arg) {
-  if(!selmon->sel)
+  if(!selmon->sel || selmon->sel->isdock)
     return;
   selmon->sel->isfloating = !selmon->sel->isfloating || selmon->sel->isfixed;
   if(selmon->sel->isfloating)
@@ -2207,7 +2344,7 @@ void togglescratch(const Arg *arg) {
 void toggletag(const Arg *arg) {
   unsigned int newtags;
 
-  if(!selmon->sel)
+  if(!selmon->sel || selmon->sel->isdock)
     return;
   newtags = selmon->sel->tags ^ (arg->ui & TAGMASK);
   if(newtags) {
@@ -2218,6 +2355,8 @@ void toggletag(const Arg *arg) {
 }
 
 void toggleview(const Arg *arg) {
+  if(selmon->sel && selmon->sel->isdock)
+    return;
   unsigned int newtagset = selmon->tagset[selmon->seltags] ^ (arg->ui & TAGMASK);
   if(newtagset) {
     selmon->tagset[selmon->seltags] = newtagset;
@@ -2246,14 +2385,33 @@ void unmanage(Client *c, Bool destroyed) {
     closepressedclient = NULL;
   if(barcursorclient == c)
     ungrabbarcursor();
-  /* The server grab construct avoids race conditions. */
+  
+  if(c->isdock) {
+    detachdock(c);
+    if(!destroyed) {
+      XGrabServer(dpy);
+      XSetErrorHandler(xerrordummy);
+      XUngrabButton(dpy, AnyButton, AnyModifier, c->win);
+      setclientstate(c, WithdrawnState);
+      XSync(dpy, False);
+      XSetErrorHandler(xerror);
+      XUngrabServer(dpy);
+    }
+    free(c);
+    updatedockpos(m);
+    arrange(m);
+    arrangedock(m);
+    drawbars();
+    return;
+  }
+  
   detach(c);
   detachstack(c);
   if(!destroyed) {
     wc.border_width = c->oldbw;
     XGrabServer(dpy);
     XSetErrorHandler(xerrordummy);
-    XConfigureWindow(dpy, c->win, CWBorderWidth, &wc); /* restore border */
+    XConfigureWindow(dpy, c->win, CWBorderWidth, &wc);
     XUngrabButton(dpy, AnyButton, AnyModifier, c->win);
     setclientstate(c, WithdrawnState);
     XSync(dpy, False);
@@ -2341,10 +2499,14 @@ Bool updategeom(void) {
           {
             dirty = True;
             m->num = i;
-            m->mx = m->wx = unique[i].x_org;
-            m->my = m->wy = unique[i].y_org;
-            m->mw = m->ww = unique[i].width;
-            m->mh = m->wh = unique[i].height;
+            m->mx = unique[i].x_org;
+            m->my = unique[i].y_org;
+            m->mw = unique[i].width;
+            m->mh = unique[i].height;
+            m->wx = m->mx;
+            m->wy = m->my;
+            m->ww = m->mw;
+            m->wh = m->mh;
             updatebarpos(m);
           }
     }
@@ -2375,14 +2537,21 @@ Bool updategeom(void) {
         mons = createmon();
       if(mons->mw != sw || mons->mh != sh) {
         dirty = True;
-        mons->mw = mons->ww = sw;
-        mons->mh = mons->wh = sh;
+        mons->mw = sw;
+        mons->mh = sh;
+        mons->wx = mons->mx;
+        mons->wy = mons->my;
+        mons->ww = mons->mw;
+        mons->wh = mons->mh;
         updatebarpos(mons);
       }
     }
   if(dirty) {
+    Monitor *m;
     selmon = mons;
     selmon = wintomon(root);
+    for(m = mons; m; m = m->next)
+      updatedockpos(m);
   }
   return dirty;
 }
@@ -2534,6 +2703,12 @@ Client *wintoclient(Window w) {
     for(c = m->clients; c; c = c->next)
       if(c->win == w)
         return c;
+  
+  for(m = mons; m; m = m->next)
+    for(c = m->dock; c; c = c->docknext)
+      if(c->win == w)
+        return c;
+  
   return NULL;
 }
 
@@ -2586,7 +2761,8 @@ void zoom(const Arg *arg) {
   Client *c = selmon->sel;
 
   if(!selmon->lt[selmon->sellt]->arrange
-     || (selmon->sel && selmon->sel->isfloating))
+     || (selmon->sel && selmon->sel->isfloating)
+     || selmon->sel->isdock)
     return;
   if(c == nexttiled(selmon->clients))
     if(!c || !(c = nexttiled(c->next)))
