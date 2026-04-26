@@ -1407,12 +1407,14 @@ void killclient(const Arg *arg) {
   if(!selmon->sel)
     return;
   if(selmon->sel->isdock) {
-    XGrabServer(dpy);
-    XSetErrorHandler(xerrordummy);
-    XDestroyWindow(dpy, selmon->sel->win);
-    XSync(dpy, False);
-    XSetErrorHandler(xerror);
-    XUngrabServer(dpy);
+    if(!sendevent(selmon->sel, wmatom[WMDelete])) {
+      XGrabServer(dpy);
+      XSetErrorHandler(xerrordummy);
+      XDestroyWindow(dpy, selmon->sel->win);
+      XSync(dpy, False);
+      XSetErrorHandler(xerror);
+      XUngrabServer(dpy);
+    }
   }
   else if(!sendevent(selmon->sel, wmatom[WMDelete])) {
     XGrabServer(dpy);
@@ -2205,20 +2207,25 @@ Bool sendevent(Client *c, Atom proto) {
   Atom *protocols;
   Bool exists = False;
   XEvent ev;
+  Window win = c->win;
 
-  if(XGetWMProtocols(dpy, c->win, &protocols, &n)) {
+  // For dockapps, send events to the actual dockapp window, not the parent wrapper
+  if(c->isdock && c->dockchild)
+    win = c->dockchild;
+
+  if(XGetWMProtocols(dpy, win, &protocols, &n)) {
     while(!exists && n--)
       exists = protocols[n] == proto;
     XFree(protocols);
   }
   if(exists) {
     ev.type = ClientMessage;
-    ev.xclient.window = c->win;
+    ev.xclient.window = win;
     ev.xclient.message_type = wmatom[WMProtocols];
     ev.xclient.format = 32;
     ev.xclient.data.l[0] = proto;
     ev.xclient.data.l[1] = CurrentTime;
-    XSendEvent(dpy, c->win, False, NoEventMask, &ev);
+    XSendEvent(dpy, win, False, NoEventMask, &ev);
   }
   return exists;
 }
