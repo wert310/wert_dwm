@@ -2901,10 +2901,21 @@ int xerrorstart(Display *dpy, XErrorEvent *ee) {
 void zoom(const Arg *arg) {
   Client *c = selmon->sel;
 
-  if(!selmon->lt[selmon->sellt]->arrange
-     || (selmon->sel && selmon->sel->isfloating)
-     || selmon->sel->isdock)
+  if(!selmon->sel)
     return;
+
+  // Special case for dockapps: move to front of dock list
+  if(selmon->sel->isdock) {
+    detachdock(selmon->sel);
+    attachdock(selmon->sel);
+    arrangedock(selmon);
+    return;
+  }
+
+  if(!selmon->lt[selmon->sellt]->arrange
+     || selmon->sel->isfloating)
+    return;
+
   if(c == nexttiled(selmon->clients))
     if(!c || !(c = nexttiled(c->next)))
       return;
