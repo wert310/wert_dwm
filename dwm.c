@@ -105,6 +105,7 @@ struct Client {
   Client *docknext;
   Monitor *mon;
   Window win;
+  Window dockchild;
 };
 
 typedef struct {
@@ -197,6 +198,7 @@ static void die(const char *errstr, ...);
 static Monitor *dirtomon(int dir);
 static void drawbar(Monitor *m);
 static void drawbars(void);
+static void drawdockbg(Window win);
 static Bool isdockapp(Client *c);
 static void drawsquare(Bool filled, Bool empty, Bool invert, unsigned long col[ColLast]);
 static void drawtext(const char *text, unsigned long col[ColLast], Bool invert);
@@ -224,6 +226,7 @@ static Bool overtitleregion(Client *c, int x, int y);
 static void manage(Window w, XWindowAttributes *wa);
 static void arrangedock(Monitor *m);
 static void updatedockpos(Monitor *m);
+static Window createdockparent(Client *c);
 static void mappingnotify(XEvent *e);
 static void maprequest(XEvent *e);
 static void monocle(Monitor *m);
@@ -345,7 +348,7 @@ void applyrules(Client *c) {
     c->tags = ~0;
     return;
   }
-  
+
   const char *class, *instance;
   unsigned int i;
   const Rule *r;
@@ -489,15 +492,15 @@ void detachdock(Client *c) {
 
 Bool isdockapp(Client *c) {
   XWMHints *wmh;
-  
+
   if(!(wmh = XGetWMHints(dpy, c->win)))
     return False;
-  
+
   Bool has_icon = (wmh->flags & IconWindowHint) && wmh->icon_window != None;
   Bool is_small = (c->w <= 64 && c->h <= 64);
-  
+
   XFree(wmh);
-  
+
   return has_icon && is_small;
 }
 
@@ -505,13 +508,13 @@ void updatedockpos(Monitor *m) {
   // Always initialize from physical monitor size
   m->ww_org = m->mw;
   m->wx_org = m->mx;
-  
+
   // Count dockapps
   int dockcount = 0;
   Client *c;
   for(c = m->dock; c; c = c->docknext)
     dockcount++;
-  
+
   // Only reduce window area if there are dockapps
   if(dockcount > 0) {
     m->dockw = 64;
@@ -520,7 +523,7 @@ void updatedockpos(Monitor *m) {
     m->dockx = m->mx + m->mw - m->dockw;
     // Calculate dock Y from monitor origin, not from wy (which may be stale)
     m->docky = m->my + (m->showbar && m->topbar ? bh : 0);
-    
+
     // Reduce window area for tiling (not for bar)
     m->ww = m->ww_org - m->dockw;
     m->wx = m->wx_org;
@@ -529,7 +532,7 @@ void updatedockpos(Monitor *m) {
     m->dockh = 0;
     m->dockx = 0;
     m->docky = 0;
-    
+
     // Restore full window area
     m->ww = m->ww_org;
     m->wx = m->wx_org;
@@ -539,13 +542,12 @@ void updatedockpos(Monitor *m) {
 void arrangedock(Monitor *m) {
   Client *c;
   int y = m->docky;
-  
+
   for(c = m->dock; c; c = c->docknext) {
     c->bw = 0;
     c->x = m->dockx;
     c->y = y;
     XMoveResizeWindow(dpy, c->win, m->dockx, y, 64, 64);
-    XMapWindow(dpy, c->win);
     y += 64;
   }
 }
@@ -905,8 +907,19 @@ void destroynotify(XEvent *e) {
   Client *c;
   XDestroyWindowEvent *ev = &e->xdestroywindow;
 
-  if((c = wintoclient(ev->window)))
+  if((c = wintoclient(ev->window))) {
+    if(c->isdock && ev->window == c->dockchild) {
+      XGrabServer(dpy);
+      XSetErrorHandler(xerrordummy);
+      XDestroyWindow(dpy, c->win);
+      XSync(dpy, False);
+      XSetErrorHandler(xerror);
+      XUngrabServer(dpy);
+      unmanage(c, True);
+      return;
+    }
     unmanage(c, True);
+  }
 }
 
 void detach(Client *c) {
@@ -1103,9 +1116,16 @@ cursor:
 void expose(XEvent *e) {
   Monitor *m;
   XExposeEvent *ev = &e->xexpose;
+  Client *c;
 
   if(ev->count == 0 && (m = wintomon(ev->window)))
     drawbar(m);
+
+  // Handle expose events for dockapp parent windows
+  if((c = wintoclient(ev->window)) && c->isdock) {
+    if(ev->window == c->win)
+      drawdockbg(c->win);
+  }
 }
 
 void focus(Client *c) {
@@ -1386,7 +1406,15 @@ void ungrabbarcursor(void) {
 void killclient(const Arg *arg) {
   if(!selmon->sel)
     return;
-  if(!sendevent(selmon->sel, wmatom[WMDelete])) {
+  if(selmon->sel->isdock) {
+    XGrabServer(dpy);
+    XSetErrorHandler(xerrordummy);
+    XDestroyWindow(dpy, selmon->sel->win);
+    XSync(dpy, False);
+    XSetErrorHandler(xerror);
+    XUngrabServer(dpy);
+  }
+  else if(!sendevent(selmon->sel, wmatom[WMDelete])) {
     XGrabServer(dpy);
     XSetErrorHandler(xerrordummy);
     XSetCloseDownMode(dpy, DestroyAll);
@@ -1426,7 +1454,7 @@ void manage(Window w, XWindowAttributes *wa) {
     die("fatal: could not malloc() %u bytes\n", sizeof(Client));
   c->win = w;
   c->mon = selmon;
-  
+
   /* geometry */
   c->x = c->oldx = wa->x;
   c->y = c->oldy = wa->y;
@@ -1435,31 +1463,28 @@ void manage(Window w, XWindowAttributes *wa) {
   c->oldbw = wa->border_width;
 
   c->isdock = isdockapp(c);
-  
+  c->dockchild = None;
+
   if(c->isdock) {
     c->bw = 0;
     c->tags = ~0;
     c->isfloating = True;
-    
-    XWindowChanges wc;
-    wc.border_width = 0;
-    XConfigureWindow(dpy, w, CWBorderWidth, &wc);
-    
+
     updatetitle(c);
     updatesizehints(c);
     updatewmhints(c);
-    XSelectInput(dpy, w, EnterWindowMask|LeaveWindowMask|PointerMotionMask
-                 |FocusChangeMask|PropertyChangeMask|StructureNotifyMask);
-    
+
+    // Create parent window and reparent dockapp
+    c->win = createdockparent(c);
+
     attachdock(c);
     updatedockpos(c->mon);
     arrange(c->mon);
-    XMapWindow(dpy, c->win);
     arrangedock(c->mon);
     drawbars();
     return;
   }
-  
+
   updatetitle(c);
   if(XGetTransientForHint(dpy, w, &trans) && (t = wintoclient(trans))) {
     c->mon = t->mon;
@@ -1468,7 +1493,7 @@ void manage(Window w, XWindowAttributes *wa) {
   else {
     applyrules(c);
   }
-  
+
   if(c->x + WIDTH(c) > c->mon->mx + c->mon->mw)
     c->x = c->mon->mx + c->mon->mw - WIDTH(c);
   if(c->y + HEIGHT(c) > c->mon->my + c->mon->mh)
@@ -1854,7 +1879,7 @@ void scan(void) {
 void sendmon(Client *c, Monitor *m) {
   if(c->mon == m)
     return;
-  
+
   if(c->isdock) {
     Monitor *oldmon = c->mon;
     detachdock(c);
@@ -1869,7 +1894,7 @@ void sendmon(Client *c, Monitor *m) {
     arrange(NULL);
     return;
   }
-  
+
   unfocus(c, True);
   detach(c);
   detachstack(c);
@@ -1891,6 +1916,86 @@ unsigned long multiplycolor(unsigned long col, double fact) {
   return (0xFF000000 & col) | (r << 16) | (g <<  8) | (b <<  0);
 }
 
+static void drawdockbg(Window win) {
+  XWindowAttributes wa;
+  if(!XGetWindowAttributes(dpy, win, &wa))
+    return;
+
+  GC gc = XCreateGC(dpy, win, 0, NULL);
+  Pixmap bg = XCreatePixmap(dpy, win, 64, 64, wa.depth);
+
+  // Fill with border color (base)
+  XSetForeground(dpy, gc, dc.norm[ColBorder]);
+  XFillRectangle(dpy, bg, gc, 0, 0, 64, 64);
+
+  // Fill with focused background color
+  XSetForeground(dpy, gc, dc.sel[ColBG]);
+  XFillRectangle(dpy, bg, gc, 2, 2, 60, 60);
+
+  // Beveled highlight (top and left)
+  XSetForeground(dpy, gc, multiplycolor(dc.sel[ColBG], 1.55));
+  XDrawLine(dpy, bg, gc, 2, 2, 61, 2);   // top
+  XDrawLine(dpy, bg, gc, 2, 2, 2, 61);   // left
+
+  // Beveled shadow (bottom and right)
+  XSetForeground(dpy, gc, multiplycolor(dc.sel[ColBG], 0.5));
+  XDrawLine(dpy, bg, gc, 3, 61, 61, 61); // bottom
+  XDrawLine(dpy, bg, gc, 61, 3, 61, 61); // right
+
+  // Outer border highlight
+  XSetForeground(dpy, gc, multiplycolor(dc.sel[ColBG], 1.55));
+  XDrawRectangle(dpy, bg, gc, 1, 1, 61, 61);
+
+  // Outer border shadow
+  XSetForeground(dpy, gc, multiplycolor(dc.sel[ColBG], 0.5));
+  XDrawLine(dpy, bg, gc, 2, 62, 62, 62);
+  XDrawLine(dpy, bg, gc, 62, 2, 62, 62);
+
+  // Set as window background
+  XSetWindowBackgroundPixmap(dpy, win, bg);
+  XClearWindow(dpy, win);
+
+  XFreePixmap(dpy, bg);
+  XFreeGC(dpy, gc);
+}
+
+
+static Window createdockparent(Client *c) {
+  XSetWindowAttributes wa;
+  Window parent;
+
+  // Create 64x64 parent window
+  wa.override_redirect = False;
+  wa.background_pixmap = None;
+  wa.event_mask = ButtonPressMask|ButtonReleaseMask|ExposureMask
+                  |EnterWindowMask|LeaveWindowMask|FocusChangeMask
+                  |PropertyChangeMask|StructureNotifyMask|SubstructureNotifyMask;
+
+  parent = XCreateWindow(dpy, root, c->x, c->y, 64, 64, 0,
+                         DefaultDepth(dpy, screen), CopyFromParent,
+                         DefaultVisual(dpy, screen),
+                         CWOverrideRedirect|CWBackPixmap|CWEventMask, &wa);
+
+  // Draw beveled background
+  drawdockbg(parent);
+
+  // Save original dockapp window before reparenting
+  c->dockchild = c->win;
+
+  // Reparent the dockapp window into the parent at (0,0)
+  XReparentWindow(dpy, c->win, parent, 0, 0);
+
+  // Select events on the child window (pass through)
+  XSelectInput(dpy, c->win, EnterWindowMask|LeaveWindowMask|PointerMotionMask
+               |FocusChangeMask|PropertyChangeMask|StructureNotifyMask);
+
+  // Map both windows
+  XMapWindow(dpy, parent);
+  XMapWindow(dpy, c->win);
+
+  return parent;
+}
+
 void setshape(Client *c) {
   XRectangle r;
 
@@ -1905,15 +2010,18 @@ void setshape(Client *c) {
 }
 
 void setborder(Client *c, enum BorderType state) {
+  if (c->isdock) {
+    return;
+  }
+
   XWindowAttributes wa;
-  
-  // Check if window is still valid before proceeding
+
   if(!XGetWindowAttributes(dpy, c->win, &wa))
     return;
-  
+
   if(c->w <= 0 || c->h <= 0)
     return;
-  
+
   GC gc = XCreateGC(dpy, c->win, 0, NULL);
 
   Pixmap border = XCreatePixmap(dpy, c->win, c->w + 2*c->bw, c->h + 2*c->bw, wa.depth);
@@ -2390,8 +2498,7 @@ void unfocus(Client *c, Bool setfocus) {
     closepressedclient = NULL;
   grabbuttons(c, False);
   //XSetWindowBorder(dpy, c->win, dc.norm[ColBorder]);
-  if (!c->isdock)
-    setborder(c, StateNormal);
+  setborder(c, StateNormal);
   if(setfocus)
     XSetInputFocus(dpy, root, RevertToPointerRoot, CurrentTime);
 }
@@ -2404,17 +2511,20 @@ void unmanage(Client *c, Bool destroyed) {
     closepressedclient = NULL;
   if(barcursorclient == c)
     ungrabbarcursor();
-  
+
   if(c->isdock) {
     detachdock(c);
+    // Only destroy parent if it still exists and wasn't already destroyed
     if(!destroyed) {
-      XGrabServer(dpy);
-      XSetErrorHandler(xerrordummy);
-      XUngrabButton(dpy, AnyButton, AnyModifier, c->win);
-      setclientstate(c, WithdrawnState);
-      XSync(dpy, False);
-      XSetErrorHandler(xerror);
-      XUngrabServer(dpy);
+      XWindowAttributes wa;
+      if(XGetWindowAttributes(dpy, c->win, &wa)) {
+        XGrabServer(dpy);
+        XSetErrorHandler(xerrordummy);
+        XDestroyWindow(dpy, c->win);
+        XSync(dpy, False);
+        XSetErrorHandler(xerror);
+        XUngrabServer(dpy);
+      }
     }
     free(c);
     updatedockpos(m);
@@ -2423,7 +2533,7 @@ void unmanage(Client *c, Bool destroyed) {
     drawbars();
     return;
   }
-  
+
   detach(c);
   detachstack(c);
   if(!destroyed) {
@@ -2722,12 +2832,17 @@ Client *wintoclient(Window w) {
     for(c = m->clients; c; c = c->next)
       if(c->win == w)
         return c;
-  
-  for(m = mons; m; m = m->next)
-    for(c = m->dock; c; c = c->docknext)
+
+  for(m = mons; m; m = m->next) {
+    for(c = m->dock; c; c = c->docknext) {
       if(c->win == w)
         return c;
-  
+      // Check if w is a child of this dockapp's parent
+      if(c->dockchild == w)
+        return c;
+    }
+  }
+
   return NULL;
 }
 
