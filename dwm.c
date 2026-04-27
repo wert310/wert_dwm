@@ -2463,6 +2463,7 @@ void tile(Monitor *m) {
 void togglebar(const Arg *arg) {
   selmon->showbar = selmon->pertag->showbars[selmon->pertag->curtag] = !selmon->showbar;
   updatebarpos(selmon);
+  updatedockpos(selmon);
   XMoveResizeWindow(dpy, selmon->barwin, selmon->wx_org, selmon->by, selmon->ww_org, bh);
   arrange(selmon);
 }
