@@ -105,7 +105,8 @@ struct Client {
   Client *docknext;
   Monitor *mon;
   Window win;
-  Window dockchild;
+  Window dockmain;   // Main window (from WMHints, may be 1x1 wrapper)
+  Window dockicon;   // Icon window (icon_window from WMHints, or dockmain if none)
 };
 
 typedef struct {
@@ -908,7 +909,7 @@ void destroynotify(XEvent *e) {
   XDestroyWindowEvent *ev = &e->xdestroywindow;
 
   if((c = wintoclient(ev->window))) {
-    if(c->isdock && ev->window == c->dockchild) {
+    if(c->isdock && (ev->window == c->dockicon || ev->window == c->dockmain)) {
       XGrabServer(dpy);
       XSetErrorHandler(xerrordummy);
       XDestroyWindow(dpy, c->win);
@@ -1465,7 +1466,8 @@ void manage(Window w, XWindowAttributes *wa) {
   c->oldbw = wa->border_width;
 
   c->isdock = isdockapp(c);
-  c->dockchild = None;
+  c->dockmain = None;
+  c->dockicon = None;
 
   if(c->isdock) {
     c->bw = 0;
@@ -1476,7 +1478,17 @@ void manage(Window w, XWindowAttributes *wa) {
     updatesizehints(c);
     updatewmhints(c);
 
-    // Create parent window and reparent dockapp
+    // Check for icon_window before overwriting c->win
+    XWMHints *wmhints = XGetWMHints(dpy, c->win);
+    if(wmhints && (wmhints->flags & IconWindowHint) && wmhints->icon_window != None) {
+      c->dockmain = c->win;
+      c->dockicon = wmhints->icon_window;
+    } else {
+      c->dockmain = c->win;
+      c->dockicon = c->win;
+    }
+    if(wmhints) XFree(wmhints);
+
     c->win = createdockparent(c);
 
     attachdock(c);
@@ -1981,19 +1993,22 @@ static Window createdockparent(Client *c) {
   // Draw beveled background
   drawdockbg(parent);
 
-  // Save original dockapp window before reparenting
-  c->dockchild = c->win;
+  // Reparent dockicon into the parent at (0,0)
+  XReparentWindow(dpy, c->dockicon, parent, 0, 0);
+  XRaiseWindow(dpy, c->dockicon);
 
-  // Reparent the dockapp window into the parent at (0,0)
-  XReparentWindow(dpy, c->win, parent, 0, 0);
-
-  // Select events on the child window (pass through)
-  XSelectInput(dpy, c->win, EnterWindowMask|LeaveWindowMask|PointerMotionMask
+  // Select events on dockicon
+  XSelectInput(dpy, c->dockicon, EnterWindowMask|LeaveWindowMask|PointerMotionMask
                |FocusChangeMask|PropertyChangeMask|StructureNotifyMask);
 
-  // Map both windows
+  // Select events on dockmain if different
+  if(c->dockicon != c->dockmain) {
+    XSelectInput(dpy, c->dockmain, StructureNotifyMask|PropertyChangeMask);
+  }
+
+  // Map parent and dockicon
   XMapWindow(dpy, parent);
-  XMapWindow(dpy, c->win);
+  XMapWindow(dpy, c->dockicon);
 
   return parent;
 }
@@ -2210,8 +2225,8 @@ Bool sendevent(Client *c, Atom proto) {
   Window win = c->win;
 
   // For dockapps, send events to the actual dockapp window, not the parent wrapper
-  if(c->isdock && c->dockchild)
-    win = c->dockchild;
+  if(c->isdock && c->dockicon)
+    win = c->dockicon;
 
   if(XGetWMProtocols(dpy, win, &protocols, &n)) {
     while(!exists && n--)
@@ -2521,17 +2536,21 @@ void unmanage(Client *c, Bool destroyed) {
 
   if(c->isdock) {
     detachdock(c);
-    // Only destroy parent if it still exists and wasn't already destroyed
     if(!destroyed) {
-      XWindowAttributes wa;
-      if(XGetWindowAttributes(dpy, c->win, &wa)) {
-        XGrabServer(dpy);
-        XSetErrorHandler(xerrordummy);
-        XDestroyWindow(dpy, c->win);
-        XSync(dpy, False);
-        XSetErrorHandler(xerror);
-        XUngrabServer(dpy);
+      XGrabServer(dpy);
+      XSetErrorHandler(xerrordummy);
+
+      // Destroy tile parent (dockicon is child, will be auto-destroyed)
+      XDestroyWindow(dpy, c->win);
+
+      // If dockicon != dockmain, explicitly destroy dockmain
+      if(c->dockicon != c->dockmain) {
+        XDestroyWindow(dpy, c->dockmain);
       }
+
+      XSync(dpy, False);
+      XSetErrorHandler(xerror);
+      XUngrabServer(dpy);
     }
     free(c);
     updatedockpos(m);
@@ -2844,8 +2863,8 @@ Client *wintoclient(Window w) {
     for(c = m->dock; c; c = c->docknext) {
       if(c->win == w)
         return c;
-      // Check if w is a child of this dockapp's parent
-      if(c->dockchild == w)
+      // Check dockicon and dockmain
+      if(c->dockicon == w || c->dockmain == w)
         return c;
     }
   }
