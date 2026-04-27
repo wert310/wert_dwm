@@ -178,6 +178,7 @@ static void arrange(Monitor *m);
 static void arrangemon(Monitor *m);
 static void attach(Client *c);
 static void attachdock(Client *c);
+static void attachdockfront(Client *c);
 static void attachstack(Client *c);
 static void detachdock(Client *c);
 static void buttonpress(XEvent *e);
@@ -480,6 +481,13 @@ void attachstack(Client *c) {
 }
 
 void attachdock(Client *c) {
+  Client **tc;
+  for(tc = &c->mon->dock; *tc; tc = &(*tc)->docknext);
+  *tc = c;
+  c->docknext = NULL;
+}
+
+void attachdockfront(Client *c) {
   c->docknext = c->mon->dock;
   c->mon->dock = c;
 }
@@ -2926,7 +2934,7 @@ void zoom(const Arg *arg) {
   // Special case for dockapps: move to front of dock list
   if(selmon->sel->isdock) {
     detachdock(selmon->sel);
-    attachdock(selmon->sel);
+    attachdockfront(selmon->sel);
     arrangedock(selmon);
     return;
   }
