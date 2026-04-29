@@ -1493,6 +1493,19 @@ void manage(Window w, XWindowAttributes *wa) {
 
     c->win = createdockparent(c);
 
+    // Center dockapp if its actual size is smaller than 64x64
+    unsigned int w, h, bw, depth;
+    int gx, gy;
+    Window root_ret;
+
+    if(XGetGeometry(dpy, c->dockicon, &root_ret, &gx, &gy, &w, &h, &bw, &depth)) {
+      if(w < 64 || h < 64) {
+        int center_x = (64 - w) / 2;
+        int center_y = (64 - h) / 2;
+        XMoveWindow(dpy, c->dockicon, center_x, center_y);
+      }
+    }
+
     attachdock(c);
     updatedockpos(c->mon);
     arrange(c->mon);
