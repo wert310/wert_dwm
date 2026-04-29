@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+
+
+cputnik & sleep 1
+nix shell /home/wert310/repos/dockapps#wmifs --command wmifs -i wlp59s0 & sleep 1
+nix shell /home/wert310/repos/dockapps#wmmemload --command wmmemload & sleep 1
+nix shell /home/wert310/repos/dockapps#wmCalClock --command wmCalClock & sleep 1
+nix shell /home/wert310/repos/dockapps#wmMatrix --command wmMatrix -c '/home/wert310/.dwm/lock.sh' & sleep 1
+nix shell /home/wert310/repos/dockapps#wmbutton --command wmbutton & sleep 1
+wmsystemtray & sleep 1
+nm-applet &
