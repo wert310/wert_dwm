@@ -3,8 +3,6 @@ with import <nixpkgs> {};
 let
   beveledDunst = dunst.overrideAttrs (old: {
     postPatch = (old.postPatch or "") + ''
-      echo "Injecting bevel..."
-
       substituteInPlace src/draw.c \
         --replace "render_content(c, cl, bg_width, bg_height, scale);" \
 "render_content(c, cl, bg_width, bg_height, scale);
