@@ -1,4 +1,5 @@
-#!/usr/bin/env python3
+#!/usr/bin/env nix-shell
+#!nix-shell -p python3 python3Packages.xlib python3Packages.pillow -i python
 """dockbutton.py - A dockapp button for Window Maker with Pillow support"""
 
 import sys, os, subprocess, argparse, struct
