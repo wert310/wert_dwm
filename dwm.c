@@ -2065,47 +2065,48 @@ unsigned long multiplycolor(unsigned long col, double fact) {
   return (0xFF000000 & col) | (r << 16) | (g <<  8) | (b <<  0);
 }
 
+static void drawbeveledbackground(Pixmap pm, int size) {
+  GC gc = XCreateGC(dpy, pm, 0, NULL);
+
+  XSetForeground(dpy, gc, dc.norm[ColBorder]);
+  XFillRectangle(dpy, pm, gc, 0, 0, size, size);
+
+  XSetForeground(dpy, gc, dc.sel[ColBG]);
+  XFillRectangle(dpy, pm, gc, 2, 2, size - 4, size - 4);
+
+  XSetForeground(dpy, gc, multiplycolor(dc.sel[ColBG], 1.55));
+  XDrawLine(dpy, pm, gc, 2, 2, size - 3, 2);
+  XDrawLine(dpy, pm, gc, 2, 2, 2, size - 3);
+
+  XSetForeground(dpy, gc, multiplycolor(dc.sel[ColBG], 0.5));
+  XDrawLine(dpy, pm, gc, 3, size - 3, size - 3, size - 3);
+  XDrawLine(dpy, pm, gc, size - 3, 3, size - 3, size - 3);
+
+  XSetForeground(dpy, gc, multiplycolor(dc.sel[ColBG], 1.55));
+  XDrawRectangle(dpy, pm, gc, 1, 1, size - 3, size - 3);
+
+  XSetForeground(dpy, gc, multiplycolor(dc.sel[ColBG], 0.5));
+  XDrawLine(dpy, pm, gc, 2, size - 2, size - 2, size - 2);
+  XDrawLine(dpy, pm, gc, size - 2, 2, size - 2, size - 2);
+
+  XFreeGC(dpy, gc);
+}
+
+
+
 static void drawdockbg(Window win) {
   XWindowAttributes wa;
   if(!XGetWindowAttributes(dpy, win, &wa))
     return;
 
-  GC gc = XCreateGC(dpy, win, 0, NULL);
   Pixmap bg = XCreatePixmap(dpy, win, 64, 64, wa.depth);
 
-  // Fill with border color (base)
-  XSetForeground(dpy, gc, dc.norm[ColBorder]);
-  XFillRectangle(dpy, bg, gc, 0, 0, 64, 64);
+  drawbeveledbackground(bg, 64);
 
-  // Fill with focused background color
-  XSetForeground(dpy, gc, dc.sel[ColBG]);
-  XFillRectangle(dpy, bg, gc, 2, 2, 60, 60);
-
-  // Beveled highlight (top and left)
-  XSetForeground(dpy, gc, multiplycolor(dc.sel[ColBG], 1.55));
-  XDrawLine(dpy, bg, gc, 2, 2, 61, 2);   // top
-  XDrawLine(dpy, bg, gc, 2, 2, 2, 61);   // left
-
-  // Beveled shadow (bottom and right)
-  XSetForeground(dpy, gc, multiplycolor(dc.sel[ColBG], 0.5));
-  XDrawLine(dpy, bg, gc, 3, 61, 61, 61); // bottom
-  XDrawLine(dpy, bg, gc, 61, 3, 61, 61); // right
-
-  // Outer border highlight
-  XSetForeground(dpy, gc, multiplycolor(dc.sel[ColBG], 1.55));
-  XDrawRectangle(dpy, bg, gc, 1, 1, 61, 61);
-
-  // Outer border shadow
-  XSetForeground(dpy, gc, multiplycolor(dc.sel[ColBG], 0.5));
-  XDrawLine(dpy, bg, gc, 2, 62, 62, 62);
-  XDrawLine(dpy, bg, gc, 62, 2, 62, 62);
-
-  // Set as window background
   XSetWindowBackgroundPixmap(dpy, win, bg);
   XClearWindow(dpy, win);
 
   XFreePixmap(dpy, bg);
-  XFreeGC(dpy, gc);
 }
 
 
@@ -2148,14 +2149,15 @@ static Window createdockparent(Client *c) {
   return parent;
 }
 
-void drawwindowicon(Window win, Client *c, int x, int y, int w, int h) {
+static Pixmap extractandscaleicon(Client *c, int w, int h) {
   int format;
   unsigned long n, extra, *p = NULL;
   Atom real;
+  Pixmap iconpm = None;
 
   if (XGetWindowProperty(dpy, c->win, netatom[NetWMIcon], 0L, LONG_MAX, False, AnyPropertyType,
                          &real, &format, &n, &extra, (unsigned char **)&p) != Success)
-    return;
+    return None;
   if (n == 0 || format != 32) goto exit;
   unsigned long *bstp = p;
   uint32_t iw = *bstp++, ih = *bstp++;
@@ -2188,71 +2190,36 @@ void drawwindowicon(Window win, Client *c, int x, int y, int w, int h) {
   };
   XInitImage(&img);
 
-  Pixmap pm = XCreatePixmap(dpy, win, w, h, 32);
-  GC gc = XCreateGC(dpy, pm, 0, NULL);
-  XPutImage(dpy, pm, gc, &img, 0, 0, 0, 0, w, h);
-  imlib_free_image_and_decache();
-  XFreeGC(dpy, gc);
-
-  Picture pic = XRenderCreatePicture(dpy, pm, XRenderFindStandardFormat(dpy, PictStandardARGB32), 0, NULL);
-  Picture bpic = XRenderCreatePicture(dpy, win, XRenderFindVisualFormat(dpy, DefaultVisual(dpy, screen)), 0, NULL);
-  XRenderComposite(dpy, PictOpOver, pic, None, bpic, 0, 0, 0, 0, x, y, w, h);
-
-  XFreePixmap(dpy, pm);
-  XRenderFreePicture(dpy, pic);
-  XRenderFreePicture(dpy, bpic);
-exit:
-  XFree(p);
-}
-
-void drawicontopixmap(Pixmap pm, Client *c, int x, int y, int w, int h) {
-  int format;
-  unsigned long n, extra, *p = NULL;
-  Atom real;
-
-  if (XGetWindowProperty(dpy, c->win, netatom[NetWMIcon], 0L, LONG_MAX, False, AnyPropertyType,
-                         &real, &format, &n, &extra, (unsigned char **)&p) != Success)
-    return;
-  if (n == 0 || format != 32) goto exit;
-  unsigned long *bstp = p;
-  uint32_t iw = *bstp++, ih = *bstp++;
-  if (!iw || !ih || iw >= 512 || ih >= 512) goto exit;
-
-  for (uint32_t sz = iw * ih, i = 0; i < sz; ++i) {
-    uint32_t p = bstp[i];
-    uint8_t a = p >> 24u;
-    uint32_t rb = (a * (p & 0xFF00FFu)) >> 8u;
-    uint32_t g = (a * (p & 0x00FF00u)) >> 8u;
-    ((uint32_t *)bstp)[i] = (rb & 0xFF00FFu) | (g & 0x00FF00u) | (a << 24u);
-  }
-
-  Imlib_Image origin = imlib_create_image_using_data(iw, ih, (DATA32 *)bstp);
-  if (!origin) goto exit;
-  imlib_context_set_image(origin);
-  imlib_image_set_has_alpha(1);
-  Imlib_Image scaled = imlib_create_cropped_scaled_image(0, 0, iw, ih, w, h);
-  imlib_free_image_and_decache();
-  if (!scaled) goto exit;
-  imlib_context_set_image(scaled);
-  imlib_image_set_has_alpha(1);
-  char* scaled_data = (char *)imlib_image_get_data_for_reading_only();
-
-  XImage img = {
-    w, h, 0, ZPixmap, scaled_data,
-    ImageByteOrder(dpy), BitmapUnit(dpy), BitmapBitOrder(dpy), 32,
-    32, 0, 32,
-    0, 0, 0
-  };
-  XInitImage(&img);
-
-  // Create a 32-bit pixmap for the icon
-  Pixmap iconpm = XCreatePixmap(dpy, pm, w, h, 32);
+  iconpm = XCreatePixmap(dpy, root, w, h, 32);
   GC gc = XCreateGC(dpy, iconpm, 0, NULL);
   XPutImage(dpy, iconpm, gc, &img, 0, 0, 0, 0, w, h);
   XFreeGC(dpy, gc);
   imlib_free_image_and_decache();
 
-  // Use XRender to composite the icon onto the destination pixmap
+exit:
+  XFree(p);
+  return iconpm;
+}
+
+void drawwindowicon(Window win, Client *c, int x, int y, int w, int h) {
+  Pixmap iconpm = extractandscaleicon(c, w, h);
+  if (!iconpm)
+    return;
+
+  Picture iconpic = XRenderCreatePicture(dpy, iconpm, XRenderFindStandardFormat(dpy, PictStandardARGB32), 0, NULL);
+  Picture winpic = XRenderCreatePicture(dpy, win, XRenderFindVisualFormat(dpy, DefaultVisual(dpy, screen)), 0, NULL);
+  XRenderComposite(dpy, PictOpOver, iconpic, None, winpic, 0, 0, 0, 0, x, y, w, h);
+
+  XRenderFreePicture(dpy, iconpic);
+  XRenderFreePicture(dpy, winpic);
+  XFreePixmap(dpy, iconpm);
+}
+
+void drawicontopixmap(Pixmap pm, Client *c, int x, int y, int w, int h) {
+  Pixmap iconpm = extractandscaleicon(c, w, h);
+  if (!iconpm)
+    return;
+
   Picture iconpic = XRenderCreatePicture(dpy, iconpm, XRenderFindStandardFormat(dpy, PictStandardARGB32), 0, NULL);
   Picture destpic = XRenderCreatePicture(dpy, pm, XRenderFindVisualFormat(dpy, DefaultVisual(dpy, screen)), 0, NULL);
   XRenderComposite(dpy, PictOpOver, iconpic, None, destpic, 0, 0, 0, 0, x, y, w, h);
@@ -2260,8 +2227,6 @@ void drawicontopixmap(Pixmap pm, Client *c, int x, int y, int w, int h) {
   XRenderFreePicture(dpy, iconpic);
   XRenderFreePicture(dpy, destpic);
   XFreePixmap(dpy, iconpm);
-exit:
-  XFree(p);
 }
 
 void drawminimizedtile(Client *c) {
@@ -2272,37 +2237,10 @@ void drawminimizedtile(Client *c) {
   if(!XGetWindowAttributes(dpy, c->minwin, &wa))
     return;
 
-  GC gc = XCreateGC(dpy, c->minwin, 0, NULL);
   Pixmap bg = XCreatePixmap(dpy, c->minwin, 64, 64, wa.depth);
 
-  // Fill with border color (base)
-  XSetForeground(dpy, gc, dc.norm[ColBorder]);
-  XFillRectangle(dpy, bg, gc, 0, 0, 64, 64);
+  drawbeveledbackground(bg, 64);
 
-  // Fill with focused background color
-  XSetForeground(dpy, gc, dc.sel[ColBG]);
-  XFillRectangle(dpy, bg, gc, 2, 2, 60, 60);
-
-  // Beveled highlight (top and left)
-  XSetForeground(dpy, gc, multiplycolor(dc.sel[ColBG], 1.55));
-  XDrawLine(dpy, bg, gc, 2, 2, 61, 2);
-  XDrawLine(dpy, bg, gc, 2, 2, 2, 61);
-
-  // Beveled shadow (bottom and right)
-  XSetForeground(dpy, gc, multiplycolor(dc.sel[ColBG], 0.5));
-  XDrawLine(dpy, bg, gc, 3, 61, 61, 61);
-  XDrawLine(dpy, bg, gc, 61, 3, 61, 61);
-
-  // Outer border highlight
-  XSetForeground(dpy, gc, multiplycolor(dc.sel[ColBG], 1.55));
-  XDrawRectangle(dpy, bg, gc, 1, 1, 61, 61);
-
-  // Outer border shadow
-  XSetForeground(dpy, gc, multiplycolor(dc.sel[ColBG], 0.5));
-  XDrawLine(dpy, bg, gc, 2, 62, 62, 62);
-  XDrawLine(dpy, bg, gc, 62, 2, 62, 62);
-
-  // If no icon, draw first 2 characters of title on the pixmap
   int icon_drawn = 0;
   int format;
   unsigned long n, extra, *p = NULL;
@@ -2320,6 +2258,7 @@ void drawminimizedtile(Client *c) {
   }
 
   if(!icon_drawn) {
+    GC gc = XCreateGC(dpy, bg, 0, NULL);
     int icon_size = 36;
     int icon_x = 14;
     int icon_y = 14;
@@ -2347,16 +2286,15 @@ void drawminimizedtile(Client *c) {
       else
         XDrawString(dpy, bg, gc, text_x, text_y, name, len);
     }
+
+    XFreeGC(dpy, gc);
   }
 
-  // Set as window background
   XSetWindowBackgroundPixmap(dpy, c->minwin, bg);
   XClearWindow(dpy, c->minwin);
 
   XFreePixmap(dpy, bg);
-  XFreeGC(dpy, gc);
 
-  // Draw icon directly on window using XRender (after background is set)
   if(icon_drawn) {
     drawwindowicon(c->minwin, c, 11, 11, 42, 42);
   }
