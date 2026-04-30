@@ -103,10 +103,12 @@ struct Client {
   Client *next;
   Client *snext;
   Client *docknext;
+  Client *minimizednext;
   Monitor *mon;
   Window win;
   Window dockmain;   // Main window (from WMHints, may be 1x1 wrapper)
   Window dockicon;   // Icon window (icon_window from WMHints, or dockmain if none)
+  Window minwin;     // Minimized tile window (None if not minimized)
 };
 
 typedef struct {
@@ -156,6 +158,7 @@ struct Monitor {
   Client *sel;
   Client *stack;
   Client *dock;
+  Client *minimized;       // Head of minimized windows list
   Monitor *next;
   Window barwin;
   const Layout *lt[2];
@@ -180,6 +183,8 @@ static void attach(Client *c);
 static void attachdock(Client *c);
 static void attachdockfront(Client *c);
 static void attachstack(Client *c);
+static void attachminimized(Client *c);
+static void detachminimized(Client *c);
 static void detachdock(Client *c);
 static void buttonpress(XEvent *e);
 static void buttonrelease(XEvent *e);
@@ -204,6 +209,10 @@ static void drawdockbg(Window win);
 static Bool isdockapp(Client *c);
 static void drawsquare(Bool filled, Bool empty, Bool invert, unsigned long col[ColLast]);
 static void drawtext(const char *text, unsigned long col[ColLast], Bool invert);
+static void drawwindowicon(Window win, Client *c, int x, int y, int w, int h);
+static void drawminimizedtile(Client *c);
+static void createminimizedtile(Client *c);
+static void arrangeminimized(Monitor *m);
 static void enternotify(XEvent *e);
 static void expose(XEvent *e);
 static void focus(Client *c);
@@ -213,6 +222,8 @@ static void focusstack(const Arg *arg);
 static unsigned long getcolor(const char *colstr);
 static Bool getrootptr(int *x, int *y);
 static long getstate(Window w);
+static void minimize(Client *c);
+static void restoreminimized(Client *c);
 static Bool gettextprop(Window w, Atom atom, char *text, unsigned int size);
 static void grabbuttons(Client *c, Bool focused);
 static void grabkeys(void);
@@ -224,6 +235,7 @@ static void grabbarcursor(Client *c);
 static void leavenotify(XEvent *e);
 static void ungrabbarcursor(void);
 static Bool overclosebutton(Client *c, int x, int y);
+static Bool overminimizebutton(Client *c, int x, int y);
 static Bool overtitleregion(Client *c, int x, int y);
 static void manage(Window w, XWindowAttributes *wa);
 static void arrangedock(Monitor *m);
@@ -320,6 +332,7 @@ static Bool running = True;
 static Bool barcursorgrabbed = False;
 static Client *barcursorclient = NULL;
 static Client *closepressedclient = NULL;
+static Client *minimizepressedclient = NULL;
 static Cursor cursor[CurLast];
 static Display *dpy;
 static DC dc;
@@ -452,10 +465,12 @@ void arrange(Monitor *m) {
   if(m) {
     showhide(m->stack);
     arrangedock(m);
+    arrangeminimized(m);
   }
   else for(m = mons; m; m = m->next) {
          showhide(m->stack);
          arrangedock(m);
+         arrangeminimized(m);
        }
   if(m)
     arrangemon(m);
@@ -499,6 +514,20 @@ void detachdock(Client *c) {
   c->docknext = NULL;
 }
 
+void attachminimized(Client *c) {
+  c->minimizednext = NULL;
+  Client **tc;
+  for(tc = &c->mon->minimized; *tc; tc = &(*tc)->minimizednext);
+  *tc = c;
+}
+
+void detachminimized(Client *c) {
+  Client **tc;
+  for(tc = &c->mon->minimized; *tc && *tc != c; tc = &(*tc)->minimizednext);
+  *tc = c->minimizednext;
+  c->minimizednext = NULL;
+}
+
 Bool isdockapp(Client *c) {
   XWMHints *wmh;
 
@@ -524,19 +553,31 @@ void updatedockpos(Monitor *m) {
   for(c = m->dock; c; c = c->docknext)
     dockcount++;
 
-  // Only reduce window area if there are dockapps
-  if(dockcount > 0) {
-    m->dockw = 64;
-    m->dockh = m->mh;
-    // Calculate dock X directly from physical monitor width
-    m->dockx = m->mx + m->mw - m->dockw;
-    // Calculate dock Y from monitor origin, not from wy (which may be stale)
-    m->docky = m->my + (m->showbar && m->topbar ? bh : 0);
+  // Count minimized windows
+  int mincount = 0;
+  for(c = m->minimized; c; c = c->minimizednext)
+    mincount++;
 
-    // Reduce window area for tiling (not for bar)
-    m->ww = m->ww_org - m->dockw;
+  // Only reduce window area if there are dockapps OR minimized windows
+  if(dockcount > 0 || mincount > 0) {
+    // Set dock geometry (only if dockapps exist)
+    if(dockcount > 0) {
+      m->dockw = 64;
+      m->dockh = m->mh;
+      m->dockx = m->mx + m->mw - m->dockw;
+      m->docky = m->my + (m->showbar && m->topbar ? bh : 0);
+    } else {
+      m->dockw = 0;
+      m->dockh = 0;
+      m->dockx = 0;
+      m->docky = 0;
+    }
+
+    // Reduce window area for tiling (reserve 64px on right)
+    m->ww = m->ww_org - 64;
     m->wx = m->wx_org;
   } else {
+    // No dockapps or minimized windows
     m->dockw = 0;
     m->dockh = 0;
     m->dockx = 0;
@@ -575,6 +616,15 @@ void buttonpress(XEvent *e) {
   //         ev->window, ev->button, ev->state, ev->x, ev->y, ev->x_root, ev->y_root);
   // fflush(stderr);
   click = ClkRootWin;
+  /* check if click is on minimized tile */
+  for(m = mons; m; m = m->next) {
+    for(c = m->minimized; c; c = c->minimizednext) {
+      if(ev->window == c->minwin) {
+        restoreminimized(c);
+        return;
+      }
+    }
+  }
   /* focus monitor if necessary */
   if((m = wintomon(ev->window)) && m != selmon) {
     unfocus(selmon->sel, True);
@@ -611,6 +661,13 @@ void buttonpress(XEvent *e) {
         }
         if(closehit) {
           closepressedclient = c;
+          setborder(c, STATEAUTO(c));
+          grabbarcursor(c);
+          XAllowEvents(dpy, AsyncPointer, ev->time);
+          return;
+        }
+        if(overminimizebutton(c, ev->x, ev->y)) {
+          minimizepressedclient = c;
           setborder(c, STATEAUTO(c));
           grabbarcursor(c);
           XAllowEvents(dpy, AsyncPointer, ev->time);
@@ -673,6 +730,29 @@ void buttonrelease(XEvent *e) {
     return;
   }
 
+  if((c = minimizepressedclient)) {
+    Client *minc = minimizepressedclient;
+    minimizepressedclient = NULL;
+    setborder(minc, STATEAUTO(minc));
+    if(ev->window == minc->win) {
+      x = ev->x;
+      y = ev->y;
+    } else {
+      x = ev->x_root - minc->x;
+      y = ev->y_root - minc->y;
+    }
+    if(overminimizebutton(minc, x, y)) {
+      ungrabbarcursor();
+      minimize(minc);
+      return;
+    }
+    if(overtitleregion(minc, x, y))
+      grabbarcursor(minc);
+    else
+      ungrabbarcursor();
+    return;
+  }
+
   if(!(c = barcursorclient))
     return;
 
@@ -713,6 +793,15 @@ void cleanup(void) {
     while(m->dock) {
       c = m->dock;
       unmanage(c, False);
+    }
+  }
+  for(m = mons; m; m = m->next) {
+    while(m->minimized) {
+      c = m->minimized;
+      if(c->minwin != None)
+        XDestroyWindow(dpy, c->minwin);
+      detachminimized(c);
+      free(c);
     }
   }
   for(m = mons; m; m = m->next)
@@ -1441,6 +1530,17 @@ Bool overclosebutton(Client *c, int x, int y) {
   return y < 0 && x >= cb_x && x < cb_x + cb_w && y >= cb_y && y < cb_y + titlepx;
 }
 
+Bool overminimizebutton(Client *c, int x, int y) {
+  int icon_w, icon_x, icon_y;
+
+  if(!c)
+    return False;
+  icon_w = titlepx;
+  icon_x = 0;
+  icon_y = -c->bw + 1;
+  return y < 0 && x >= icon_x && x < icon_x + icon_w && y >= icon_y && y < icon_y + icon_w;
+}
+
 Bool overtitleregion(Client *c, int x, int y) {
   int title_y;
 
@@ -1470,6 +1570,7 @@ void manage(Window w, XWindowAttributes *wa) {
   c->isdock = isdockapp(c);
   c->dockmain = None;
   c->dockicon = None;
+  c->minwin = None;
 
   if(c->isdock) {
     c->bw = 0;
@@ -1735,9 +1836,15 @@ void propertynotify(XEvent *e) {
       setborder(c, STATEAUTO(c));
       if(c == c->mon->sel)
         drawbar(c->mon);
+      if(c->tags == 0 && c->minwin != None)
+        drawminimizedtile(c);
     }
     if(ev->atom == netatom[NetWMWindowType])
       updatewindowtype(c);
+    if(ev->atom == netatom[NetWMIcon]) {
+      if(c->tags == 0 && c->minwin != None)
+        drawminimizedtile(c);
+    }
   }
 }
 
@@ -2028,6 +2135,273 @@ static Window createdockparent(Client *c) {
   return parent;
 }
 
+void drawwindowicon(Window win, Client *c, int x, int y, int w, int h) {
+  int format;
+  unsigned long n, extra, *p = NULL;
+  Atom real;
+
+  if (XGetWindowProperty(dpy, c->win, netatom[NetWMIcon], 0L, LONG_MAX, False, AnyPropertyType,
+                         &real, &format, &n, &extra, (unsigned char **)&p) != Success)
+    return;
+  if (n == 0 || format != 32) goto exit;
+  unsigned long *bstp = p;
+  uint32_t iw = *bstp++, ih = *bstp++;
+  if (!iw || !ih || iw >= 512 || ih >= 512) goto exit;
+
+  for (uint32_t sz = iw * ih, i = 0; i < sz; ++i) {
+    uint32_t p = bstp[i];
+    uint8_t a = p >> 24u;
+    uint32_t rb = (a * (p & 0xFF00FFu)) >> 8u;
+    uint32_t g = (a * (p & 0x00FF00u)) >> 8u;
+    ((uint32_t *)bstp)[i] = (rb & 0xFF00FFu) | (g & 0x00FF00u) | (a << 24u);
+  }
+
+  Imlib_Image origin = imlib_create_image_using_data(iw, ih, (DATA32 *)bstp);
+  if (!origin) goto exit;
+  imlib_context_set_image(origin);
+  imlib_image_set_has_alpha(1);
+  Imlib_Image scaled = imlib_create_cropped_scaled_image(0, 0, iw, ih, w, h);
+  imlib_free_image_and_decache();
+  if (!scaled) goto exit;
+  imlib_context_set_image(scaled);
+  imlib_image_set_has_alpha(1);
+  char* scaled_data = (char *)imlib_image_get_data_for_reading_only();
+
+  XImage img = {
+    w, h, 0, ZPixmap, scaled_data,
+    ImageByteOrder(dpy), BitmapUnit(dpy), BitmapBitOrder(dpy), 32,
+    32, 0, 32,
+    0, 0, 0
+  };
+  XInitImage(&img);
+
+  Pixmap pm = XCreatePixmap(dpy, win, w, h, 32);
+  GC gc = XCreateGC(dpy, pm, 0, NULL);
+  XPutImage(dpy, pm, gc, &img, 0, 0, 0, 0, w, h);
+  imlib_free_image_and_decache();
+  XFreeGC(dpy, gc);
+
+  Picture pic = XRenderCreatePicture(dpy, pm, XRenderFindStandardFormat(dpy, PictStandardARGB32), 0, NULL);
+  Picture bpic = XRenderCreatePicture(dpy, win, XRenderFindVisualFormat(dpy, DefaultVisual(dpy, screen)), 0, NULL);
+  XRenderComposite(dpy, PictOpOver, pic, None, bpic, 0, 0, 0, 0, x, y, w, h);
+
+  XFreePixmap(dpy, pm);
+  XRenderFreePicture(dpy, pic);
+  XRenderFreePicture(dpy, bpic);
+exit:
+  XFree(p);
+}
+
+void drawicontopixmap(Pixmap pm, Client *c, int x, int y, int w, int h) {
+  int format;
+  unsigned long n, extra, *p = NULL;
+  Atom real;
+
+  if (XGetWindowProperty(dpy, c->win, netatom[NetWMIcon], 0L, LONG_MAX, False, AnyPropertyType,
+                         &real, &format, &n, &extra, (unsigned char **)&p) != Success)
+    return;
+  if (n == 0 || format != 32) goto exit;
+  unsigned long *bstp = p;
+  uint32_t iw = *bstp++, ih = *bstp++;
+  if (!iw || !ih || iw >= 512 || ih >= 512) goto exit;
+
+  for (uint32_t sz = iw * ih, i = 0; i < sz; ++i) {
+    uint32_t p = bstp[i];
+    uint8_t a = p >> 24u;
+    uint32_t rb = (a * (p & 0xFF00FFu)) >> 8u;
+    uint32_t g = (a * (p & 0x00FF00u)) >> 8u;
+    ((uint32_t *)bstp)[i] = (rb & 0xFF00FFu) | (g & 0x00FF00u) | (a << 24u);
+  }
+
+  Imlib_Image origin = imlib_create_image_using_data(iw, ih, (DATA32 *)bstp);
+  if (!origin) goto exit;
+  imlib_context_set_image(origin);
+  imlib_image_set_has_alpha(1);
+  Imlib_Image scaled = imlib_create_cropped_scaled_image(0, 0, iw, ih, w, h);
+  imlib_free_image_and_decache();
+  if (!scaled) goto exit;
+  imlib_context_set_image(scaled);
+  imlib_image_set_has_alpha(1);
+  char* scaled_data = (char *)imlib_image_get_data_for_reading_only();
+
+  XImage img = {
+    w, h, 0, ZPixmap, scaled_data,
+    ImageByteOrder(dpy), BitmapUnit(dpy), BitmapBitOrder(dpy), 32,
+    32, 0, 32,
+    0, 0, 0
+  };
+  XInitImage(&img);
+
+  // Create a 32-bit pixmap for the icon
+  Pixmap iconpm = XCreatePixmap(dpy, pm, w, h, 32);
+  GC gc = XCreateGC(dpy, iconpm, 0, NULL);
+  XPutImage(dpy, iconpm, gc, &img, 0, 0, 0, 0, w, h);
+  XFreeGC(dpy, gc);
+  imlib_free_image_and_decache();
+
+  // Use XRender to composite the icon onto the destination pixmap
+  Picture iconpic = XRenderCreatePicture(dpy, iconpm, XRenderFindStandardFormat(dpy, PictStandardARGB32), 0, NULL);
+  Picture destpic = XRenderCreatePicture(dpy, pm, XRenderFindVisualFormat(dpy, DefaultVisual(dpy, screen)), 0, NULL);
+  XRenderComposite(dpy, PictOpOver, iconpic, None, destpic, 0, 0, 0, 0, x, y, w, h);
+
+  XRenderFreePicture(dpy, iconpic);
+  XRenderFreePicture(dpy, destpic);
+  XFreePixmap(dpy, iconpm);
+exit:
+  XFree(p);
+}
+
+void drawminimizedtile(Client *c) {
+  if(!c->minwin)
+    return;
+
+  XWindowAttributes wa;
+  if(!XGetWindowAttributes(dpy, c->minwin, &wa))
+    return;
+
+  GC gc = XCreateGC(dpy, c->minwin, 0, NULL);
+  Pixmap bg = XCreatePixmap(dpy, c->minwin, 64, 64, wa.depth);
+
+  // Fill with border color (base)
+  XSetForeground(dpy, gc, dc.norm[ColBorder]);
+  XFillRectangle(dpy, bg, gc, 0, 0, 64, 64);
+
+  // Fill with focused background color
+  XSetForeground(dpy, gc, dc.sel[ColBG]);
+  XFillRectangle(dpy, bg, gc, 2, 2, 60, 60);
+
+  // Beveled highlight (top and left)
+  XSetForeground(dpy, gc, multiplycolor(dc.sel[ColBG], 1.55));
+  XDrawLine(dpy, bg, gc, 2, 2, 61, 2);
+  XDrawLine(dpy, bg, gc, 2, 2, 2, 61);
+
+  // Beveled shadow (bottom and right)
+  XSetForeground(dpy, gc, multiplycolor(dc.sel[ColBG], 0.5));
+  XDrawLine(dpy, bg, gc, 3, 61, 61, 61);
+  XDrawLine(dpy, bg, gc, 61, 3, 61, 61);
+
+  // Outer border highlight
+  XSetForeground(dpy, gc, multiplycolor(dc.sel[ColBG], 1.55));
+  XDrawRectangle(dpy, bg, gc, 1, 1, 61, 61);
+
+  // Outer border shadow
+  XSetForeground(dpy, gc, multiplycolor(dc.sel[ColBG], 0.5));
+  XDrawLine(dpy, bg, gc, 2, 62, 62, 62);
+  XDrawLine(dpy, bg, gc, 62, 2, 62, 62);
+
+  // If no icon, draw first 2 characters of title on the pixmap
+  int icon_drawn = 0;
+  int format;
+  unsigned long n, extra, *p = NULL;
+  Atom real;
+  if (XGetWindowProperty(dpy, c->win, netatom[NetWMIcon], 0L, LONG_MAX, False, AnyPropertyType,
+                         &real, &format, &n, &extra, (unsigned char **)&p) == Success) {
+    if (n > 0 && format == 32) {
+      unsigned long *bstp = p;
+      uint32_t iw = *bstp++, ih = *bstp++;
+      if (iw && ih && iw < 512 && ih < 512) {
+        icon_drawn = 1;
+      }
+    }
+    XFree(p);
+  }
+
+  if(!icon_drawn) {
+    char name[3] = {0};
+    int len = 0;
+    for(int i = 0; i < 2 && c->name[i]; i++)
+      name[len++] = c->name[i];
+    if(len > 0) {
+      int text_w = textnw(name, len);
+      int h = dc.font.ascent + dc.font.descent;
+      int x = (64 - text_w) / 2;
+      int y = (64 + h) / 2 - 2;
+      XSetForeground(dpy, gc, dc.sel[ColFG]);
+      if(dc.font.set)
+        XmbDrawString(dpy, bg, dc.font.set, gc, x, y, name, len);
+      else
+        XDrawString(dpy, bg, gc, x, y, name, len);
+    }
+  }
+
+  // Set as window background
+  XSetWindowBackgroundPixmap(dpy, c->minwin, bg);
+  XClearWindow(dpy, c->minwin);
+
+  XFreePixmap(dpy, bg);
+  XFreeGC(dpy, gc);
+
+  // Draw icon directly on window using XRender (after background is set)
+  if(icon_drawn) {
+    drawwindowicon(c->minwin, c, 11, 11, 42, 42);
+  }
+}
+
+void createminimizedtile(Client *c) {
+  XSetWindowAttributes wa;
+  wa.override_redirect = False;
+  wa.event_mask = ButtonPressMask | ExposureMask;
+  wa.background_pixmap = None;
+
+  c->minwin = XCreateWindow(dpy, root, 0, 0, 64, 64, 0,
+                            DefaultDepth(dpy, screen), CopyFromParent,
+                            DefaultVisual(dpy, screen),
+                            CWOverrideRedirect | CWEventMask | CWBackPixmap, &wa);
+  drawminimizedtile(c);
+  XSelectInput(dpy, c->minwin, ButtonPressMask | ExposureMask);
+  XMapWindow(dpy, c->minwin);
+}
+
+void arrangeminimized(Monitor *m) {
+  int x = m->mx + m->mw - 64;
+  int y = m->my + m->mh - 64;
+  Client *c;
+
+  for(c = m->minimized; c; c = c->minimizednext) {
+    if(c->minwin != None) {
+      XMoveWindow(dpy, c->minwin, x, y);
+      drawminimizedtile(c);
+    }
+    y -= 64;
+  }
+}
+
+void minimize(Client *c) {
+  if(c->tags == 0)
+    return;
+
+  Monitor *m = c->mon;
+  detach(c);
+  detachstack(c);
+  c->tags = 0;
+  attachminimized(c);
+  createminimizedtile(c);
+  XUnmapWindow(dpy, c->win);
+  updatedockpos(m);
+  arrange(m);
+  arrangeminimized(m);
+}
+
+void restoreminimized(Client *c) {
+  if(c->tags != 0)
+    return;
+
+  Monitor *m = c->mon;
+  detachminimized(c);
+  c->tags = m->tagset[m->seltags];
+  attach(c);
+  attachstack(c);
+  if(c->minwin != None) {
+    XDestroyWindow(dpy, c->minwin);
+    c->minwin = None;
+  }
+  XMapWindow(dpy, c->win);
+  updatedockpos(m);
+  focus(c);
+  arrange(m);
+  arrangeminimized(m);
+}
+
 void setshape(Client *c) {
   XRectangle r;
 
@@ -2085,6 +2459,17 @@ void setborder(Client *c, enum BorderType state) {
   XDrawLine(dpy, border, gc, tb+1, c->h+c->bw+1, tb+1,  c->h+c->bw+1+tb-1);
   XSetForeground(dpy, gc, multiplycolor(color[ColBG], 1.55));
   XDrawLine(dpy, border, gc, tb+2, c->h+c->bw+1, tb+2,  c->h+c->bw+1+tb-1);
+  // Title bar minimize button highlight on press
+  if (c == minimizepressedclient) {
+    unsigned long min_cb_dark = multiplycolor(color[ColBG], 1.55);
+    unsigned long min_cb_light = multiplycolor(color[ColBG], 0.5);
+    XSetForeground(dpy, gc, min_cb_light);
+    XDrawLine(dpy, border, gc, 0, c->h+c->bw+1, tb, c->h+c->bw+1);
+    XDrawLine(dpy, border, gc, 0, c->h+c->bw+1, 0, c->h+c->bw+1+tb-1);
+    XSetForeground(dpy, gc, min_cb_dark);
+    XDrawLine(dpy, border, gc, 0, c->h+c->bw+1+tb-1, tb, c->h+c->bw+1+tb-1);
+    XDrawLine(dpy, border, gc, tb, c->h+c->bw+1, tb, c->h+c->bw+1+tb-1);
+  }
   // Title bar close button (same size as icon square)
   int cb_w = tb + 3;
   int cb_x = c->w - cb_w;
@@ -2574,6 +2959,16 @@ void unmanage(Client *c, Bool destroyed) {
     arrange(m);
     arrangedock(m);
     drawbars();
+    return;
+  }
+
+  if(c->tags == 0) {
+    detachminimized(c);
+    if(c->minwin != None)
+      XDestroyWindow(dpy, c->minwin);
+    free(c);
+    focus(NULL);
+    arrange(m);
     return;
   }
 
