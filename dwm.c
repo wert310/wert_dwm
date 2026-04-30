@@ -616,15 +616,6 @@ void buttonpress(XEvent *e) {
   //         ev->window, ev->button, ev->state, ev->x, ev->y, ev->x_root, ev->y_root);
   // fflush(stderr);
   click = ClkRootWin;
-  /* check if click is on minimized tile */
-  for(m = mons; m; m = m->next) {
-    for(c = m->minimized; c; c = c->minimizednext) {
-      if(ev->window == c->minwin) {
-        restoreminimized(c);
-        return;
-      }
-    }
-  }
   /* focus monitor if necessary */
   if((m = wintomon(ev->window)) && m != selmon) {
     unfocus(selmon->sel, True);
@@ -657,6 +648,11 @@ void buttonpress(XEvent *e) {
         if(closepressedclient && closepressedclient != c) {
           Client *oldc = closepressedclient;
           closepressedclient = NULL;
+          setborder(oldc, STATEAUTO(oldc));
+        }
+        if(minimizepressedclient && minimizepressedclient != c) {
+          Client *oldc = minimizepressedclient;
+          minimizepressedclient = NULL;
           setborder(oldc, STATEAUTO(oldc));
         }
         if(closehit) {
@@ -695,6 +691,7 @@ void buttonrelease(XEvent *e) {
   Client *c;
   int x, y;
   XButtonReleasedEvent *ev = &e->xbutton;
+  Monitor *m;
 
   // fprintf(stderr,
   //         "dwm release: win=0x%lx button=%u state=0x%x local=(%d,%d) root=(%d,%d) pressed=0x%lx hover=0x%lx\n",
@@ -704,6 +701,17 @@ void buttonrelease(XEvent *e) {
   // fflush(stderr);
   if(ev->button != Button1)
     return;
+
+  for(m = mons; m; m = m->next) {
+    for(c = m->minimized; c; c = c->minimizednext) {
+      if(ev->window == c->minwin) {
+        if(ev->x >= 0 && ev->x < 64 && ev->y >= 0 && ev->y < 64) {
+          restoreminimized(c);
+        }
+        return;
+      }
+    }
+  }
 
   if((c = closepressedclient)) {
     closepressedclient = NULL;
@@ -1482,7 +1490,7 @@ void grabbarcursor(Client *c) {
 
 void leavenotify(XEvent *e) {
   (void)e;
-  if(closepressedclient)
+  if(closepressedclient || minimizepressedclient)
     return;
   ungrabbarcursor();
 }
@@ -1715,7 +1723,7 @@ void motionnotify(XEvent *e) {
     grabbarcursor(c);
     return;
   }
-  if(closepressedclient)
+  if(closepressedclient || minimizepressedclient)
     return;
   ungrabbarcursor();
 }
@@ -2307,6 +2315,17 @@ void drawminimizedtile(Client *c) {
   }
 
   if(!icon_drawn) {
+    int icon_size = 36;
+    int icon_x = 14;
+    int icon_y = 14;
+    int titlebar_height = 8;
+
+    XSetForeground(dpy, gc, multiplycolor(dc.sel[ColBG], 0.5));
+    XDrawRectangle(dpy, bg, gc, icon_x, icon_y, icon_size - 1, icon_size - 1);
+
+    XSetForeground(dpy, gc, multiplycolor(dc.sel[ColBG], 0.5));
+    XFillRectangle(dpy, bg, gc, icon_x + 1, icon_y + 1, icon_size - 2, titlebar_height);
+
     char name[3] = {0};
     int len = 0;
     for(int i = 0; i < 2 && c->name[i]; i++)
@@ -2314,13 +2333,14 @@ void drawminimizedtile(Client *c) {
     if(len > 0) {
       int text_w = textnw(name, len);
       int h = dc.font.ascent + dc.font.descent;
-      int x = (64 - text_w) / 2;
-      int y = (64 + h) / 2 - 2;
+      int content_height = icon_size - titlebar_height;
+      int text_x = icon_x + (icon_size - text_w) / 2;
+      int text_y = icon_y + titlebar_height + (content_height + h) / 2 - 2;
       XSetForeground(dpy, gc, dc.sel[ColFG]);
       if(dc.font.set)
-        XmbDrawString(dpy, bg, dc.font.set, gc, x, y, name, len);
+        XmbDrawString(dpy, bg, dc.font.set, gc, text_x, text_y, name, len);
       else
-        XDrawString(dpy, bg, gc, x, y, name, len);
+        XDrawString(dpy, bg, gc, text_x, text_y, name, len);
     }
   }
 
@@ -2340,7 +2360,7 @@ void drawminimizedtile(Client *c) {
 void createminimizedtile(Client *c) {
   XSetWindowAttributes wa;
   wa.override_redirect = False;
-  wa.event_mask = ButtonPressMask | ExposureMask;
+  wa.event_mask = ButtonPressMask | ButtonReleaseMask | ExposureMask;
   wa.background_pixmap = None;
 
   c->minwin = XCreateWindow(dpy, root, 0, 0, 64, 64, 0,
@@ -2348,7 +2368,7 @@ void createminimizedtile(Client *c) {
                             DefaultVisual(dpy, screen),
                             CWOverrideRedirect | CWEventMask | CWBackPixmap, &wa);
   drawminimizedtile(c);
-  XSelectInput(dpy, c->minwin, ButtonPressMask | ExposureMask);
+  XSelectInput(dpy, c->minwin, ButtonPressMask | ButtonReleaseMask | ExposureMask);
   XMapWindow(dpy, c->minwin);
 }
 
@@ -2371,12 +2391,12 @@ void minimize(Client *c) {
     return;
 
   Monitor *m = c->mon;
+  c->tags = 0;
+  showhide(m->stack);
   detach(c);
   detachstack(c);
-  c->tags = 0;
   attachminimized(c);
   createminimizedtile(c);
-  XUnmapWindow(dpy, c->win);
   updatedockpos(m);
   arrange(m);
   arrangeminimized(m);
@@ -2395,7 +2415,6 @@ void restoreminimized(Client *c) {
     XDestroyWindow(dpy, c->minwin);
     c->minwin = None;
   }
-  XMapWindow(dpy, c->win);
   updatedockpos(m);
   focus(c);
   arrange(m);
@@ -2919,6 +2938,8 @@ void unfocus(Client *c, Bool setfocus) {
     return;
   if(closepressedclient == c)
     closepressedclient = NULL;
+  if(minimizepressedclient == c)
+    minimizepressedclient = NULL;
   if(!c->isdock)
     grabbuttons(c, False);
   //XSetWindowBorder(dpy, c->win, dc.norm[ColBorder]);
@@ -2933,6 +2954,8 @@ void unmanage(Client *c, Bool destroyed) {
 
   if(closepressedclient == c)
     closepressedclient = NULL;
+  if(minimizepressedclient == c)
+    minimizepressedclient = NULL;
   if(barcursorclient == c)
     ungrabbarcursor();
 
