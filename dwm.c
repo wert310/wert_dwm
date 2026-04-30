@@ -1226,6 +1226,11 @@ void expose(XEvent *e) {
     if(ev->window == c->win)
       drawdockbg(c->win);
   }
+
+  // Handle expose events for minimized tile windows
+  if((c = wintoclient(ev->window)) && c->minwin == ev->window) {
+    drawminimizedtile(c);
+  }
 }
 
 void focus(Client *c) {
@@ -3300,6 +3305,14 @@ Client *wintoclient(Window w) {
         return c;
       // Check dockicon and dockmain
       if(c->dockicon == w || c->dockmain == w)
+        return c;
+    }
+  }
+
+  // Check minimized tile windows
+  for(m = mons; m; m = m->next) {
+    for(c = m->minimized; c; c = c->minimizednext) {
+      if(c->minwin == w)
         return c;
     }
   }
