@@ -333,6 +333,7 @@ static Bool barcursorgrabbed = False;
 static Client *barcursorclient = NULL;
 static Client *closepressedclient = NULL;
 static Client *minimizepressedclient = NULL;
+static Client *minimizedtilepressedclient = NULL;
 static Cursor cursor[CurLast];
 static Display *dpy;
 static DC dc;
@@ -638,7 +639,18 @@ void buttonpress(XEvent *e) {
     else
       click = ClkWinTitle;
   }
-  else if((c = wintoclient(ev->window))) {
+  else {
+    for(m = mons; m; m = m->next) {
+      for(c = m->minimized; c; c = c->minimizednext) {
+        if(ev->window == c->minwin) {
+          minimizedtilepressedclient = c;
+          drawminimizedtile(c);
+          return;
+        }
+      }
+    }
+  }
+  if((c = wintoclient(ev->window))) {
     wasfocused = c == selmon->sel;
     if(!c->isdock)
       focus(c);
@@ -705,8 +717,13 @@ void buttonrelease(XEvent *e) {
   for(m = mons; m; m = m->next) {
     for(c = m->minimized; c; c = c->minimizednext) {
       if(ev->window == c->minwin) {
+        Client *pressed = minimizedtilepressedclient;
+        minimizedtilepressedclient = NULL;
         if(ev->x >= 0 && ev->x < 64 && ev->y >= 0 && ev->y < 64) {
           restoreminimized(c);
+        } else {
+          if(pressed == c)
+            drawminimizedtile(c);
         }
         return;
       }
@@ -2065,7 +2082,7 @@ unsigned long multiplycolor(unsigned long col, double fact) {
   return (0xFF000000 & col) | (r << 16) | (g <<  8) | (b <<  0);
 }
 
-static void drawbeveledbackground(Pixmap pm, int size) {
+static void drawbeveledbackground(Pixmap pm, int size, Bool inverted) {
   GC gc = XCreateGC(dpy, pm, 0, NULL);
 
   XSetForeground(dpy, gc, dc.norm[ColBorder]);
@@ -2074,18 +2091,21 @@ static void drawbeveledbackground(Pixmap pm, int size) {
   XSetForeground(dpy, gc, dc.sel[ColBG]);
   XFillRectangle(dpy, pm, gc, 2, 2, size - 4, size - 4);
 
-  XSetForeground(dpy, gc, multiplycolor(dc.sel[ColBG], 1.55));
+  float highlight_factor = inverted ? 0.5 : 1.55;
+  float shadow_factor = inverted ? 1.55 : 0.5;
+
+  XSetForeground(dpy, gc, multiplycolor(dc.sel[ColBG], highlight_factor));
   XDrawLine(dpy, pm, gc, 2, 2, size - 3, 2);
   XDrawLine(dpy, pm, gc, 2, 2, 2, size - 3);
 
-  XSetForeground(dpy, gc, multiplycolor(dc.sel[ColBG], 0.5));
+  XSetForeground(dpy, gc, multiplycolor(dc.sel[ColBG], shadow_factor));
   XDrawLine(dpy, pm, gc, 3, size - 3, size - 3, size - 3);
   XDrawLine(dpy, pm, gc, size - 3, 3, size - 3, size - 3);
 
-  XSetForeground(dpy, gc, multiplycolor(dc.sel[ColBG], 1.55));
+  XSetForeground(dpy, gc, multiplycolor(dc.sel[ColBG], highlight_factor));
   XDrawRectangle(dpy, pm, gc, 1, 1, size - 3, size - 3);
 
-  XSetForeground(dpy, gc, multiplycolor(dc.sel[ColBG], 0.5));
+  XSetForeground(dpy, gc, multiplycolor(dc.sel[ColBG], shadow_factor));
   XDrawLine(dpy, pm, gc, 2, size - 2, size - 2, size - 2);
   XDrawLine(dpy, pm, gc, size - 2, 2, size - 2, size - 2);
 
@@ -2101,7 +2121,7 @@ static void drawdockbg(Window win) {
 
   Pixmap bg = XCreatePixmap(dpy, win, 64, 64, wa.depth);
 
-  drawbeveledbackground(bg, 64);
+  drawbeveledbackground(bg, 64, False);
 
   XSetWindowBackgroundPixmap(dpy, win, bg);
   XClearWindow(dpy, win);
@@ -2239,7 +2259,7 @@ void drawminimizedtile(Client *c) {
 
   Pixmap bg = XCreatePixmap(dpy, c->minwin, 64, 64, wa.depth);
 
-  drawbeveledbackground(bg, 64);
+  drawbeveledbackground(bg, 64, c == minimizedtilepressedclient);
 
   int icon_drawn = 0;
   int format;
@@ -2899,6 +2919,8 @@ void unmanage(Client *c, Bool destroyed) {
     closepressedclient = NULL;
   if(minimizepressedclient == c)
     minimizepressedclient = NULL;
+  if(minimizedtilepressedclient == c)
+    minimizedtilepressedclient = NULL;
   if(barcursorclient == c)
     ungrabbarcursor();
 
