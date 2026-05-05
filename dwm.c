@@ -682,6 +682,9 @@ void buttonpress(XEvent *e) {
           return;
         }
         grabbarcursor(c);
+        selmon->sel = c;
+        movemouse(NULL);
+        ungrabbarcursor();
         return;
       }
       if(wasfocused) {
