@@ -236,6 +236,7 @@ static void leavenotify(XEvent *e);
 static void ungrabbarcursor(void);
 static Bool overclosebutton(Client *c, int x, int y);
 static Bool overminimizebutton(Client *c, int x, int y);
+static Bool overbottomright(Client *c, int x, int y);
 static Bool overtitleregion(Client *c, int x, int y);
 static void manage(Window w, XWindowAttributes *wa);
 static void arrangedock(Monitor *m);
@@ -687,6 +688,11 @@ void buttonpress(XEvent *e) {
         ungrabbarcursor();
         return;
       }
+      if(overbottomright(c, ev->x, ev->y)) {
+        selmon->sel = c;
+        resizemouse(NULL);
+        return;
+      }
       if(wasfocused) {
         XAllowEvents(dpy, ReplayPointer, ev->time);
         return;
@@ -794,7 +800,7 @@ void buttonrelease(XEvent *e) {
   // fprintf(stderr, "dwm release: hover client=0x%lx local=(%d,%d) title=%d\n",
   //         c->win, x, y, overtitleregion(c, x, y));
   // fflush(stderr);
-  if(overtitleregion(c, x, y))
+  if(overtitleregion(c, x, y) || overbottomright(c, x, y))
     grabbarcursor(c);
   else
     ungrabbarcursor();
@@ -1574,6 +1580,14 @@ Bool overminimizebutton(Client *c, int x, int y) {
   return y < 0 && x >= icon_x && x < icon_x + icon_w && y >= icon_y && y < icon_y + icon_w;
 }
 
+Bool overbottomright(Client *c, int x, int y) {
+  if(!c)
+    return False;
+  int br_y = c->h + 1;
+  int br_x = c->w - 25;
+  return y >= br_y && y < br_y + bottompx && x >= br_x && x < c->w;
+}
+
 Bool overtitleregion(Client *c, int x, int y) {
   int title_y;
 
@@ -1745,6 +1759,10 @@ void motionnotify(XEvent *e) {
     mon = m;
   }
   else if((c = wintoclient(ev->window)) && overtitleregion(c, ev->x, ev->y)) {
+    grabbarcursor(c);
+    return;
+  }
+  else if((c = wintoclient(ev->window)) && overbottomright(c, ev->x, ev->y)) {
     grabbarcursor(c);
     return;
   }
