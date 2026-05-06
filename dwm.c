@@ -224,6 +224,8 @@ static Bool getrootptr(int *x, int *y);
 static long getstate(Window w);
 static void minimize(Client *c);
 static void restoreminimized(Client *c);
+static void minimizesel(const Arg *arg);
+static void restorespecificminimized(const Arg *arg);
 static Bool gettextprop(Window w, Atom atom, char *text, unsigned int size);
 static void grabbuttons(Client *c, Bool focused);
 static void grabkeys(void);
@@ -2403,6 +2405,18 @@ void restoreminimized(Client *c) {
   focus(c);
   arrange(m);
   arrangeminimized(m);
+}
+
+void minimizesel(const Arg *arg) {
+  if(selmon->sel) minimize(selmon->sel);
+}
+
+void restorespecificminimized(const Arg *arg) {
+  Client *c;
+  unsigned int i;
+  /* Find the nth minimized window */
+  for(c = selmon->minimized, i = 0; c && i < arg->ui; c = c->minimizednext, i++);
+  if(c) restoreminimized(c);
 }
 
 void setshape(Client *c) {

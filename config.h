@@ -52,6 +52,7 @@ static const char *scratchpadcmd[] = { "alacritty", "-o", "window.dimensions.col
 
 /* key definitions */
 #define MODKEY Mod1Mask
+#define SUPER Mod4Mask
 #define TAGKEYS(KEY,TAG)                                                \
   { MODKEY,                       KEY,      view,           {.ui = 1 << TAG} }, \
   { MODKEY|ControlMask,           KEY,      toggleview,     {.ui = 1 << TAG} }, \
@@ -108,6 +109,10 @@ static Key keys[] = {
   { MODKEY|ShiftMask,             XK_Up,               moveresize,     {.v = (const int[]){0,0,0,-25}} },
   { MODKEY|ShiftMask,             XK_Right,            moveresize,     {.v = (const int[]){0,0,25,0}} },
   { MODKEY|ShiftMask,             XK_Left,             moveresize,     {.v = (const int[]){0,0,-25,0}} },
+  { SUPER,                        XK_m,                minimizesel,    {0} },
+  { SUPER,                        XK_1,                restorespecificminimized, {.ui = 0} },
+  { SUPER,                        XK_2,                restorespecificminimized, {.ui = 1} },
+  { SUPER,                        XK_3,                restorespecificminimized, {.ui = 2} },
   TAGKEYS(                        XK_1,                                0)
   TAGKEYS(                        XK_2,                                1)
   TAGKEYS(                        XK_3,                                2)
