@@ -121,8 +121,8 @@ def get_icon_path(icon_name_or_file):
     return None
 
 
-def create_shape_mask(root, size=64):
-    """Create shape mask for 4 buttons in 2x2 grid with margins and gaps"""
+def create_shape_mask(root, buttons, size=64):
+    """Create shape mask for buttons that have commands"""
     bm = root.create_pixmap(64, 64, 1)
     gc = bm.create_gc()
     
@@ -130,16 +130,13 @@ def create_shape_mask(root, size=64):
     gc.change(foreground=0)
     bm.fill_rectangle(gc, 0, 0, 64, 64)
     
-    # Draw buttons in white (1 = opaque/visible)
+    # Draw only buttons that have commands in white (1 = opaque/visible)
     gc.change(foreground=1)
-    # Top-left button
-    bm.fill_rectangle(gc, BUTTON_MARGIN, BUTTON_MARGIN, BUTTON_SIZE, BUTTON_SIZE)
-    # Top-right button
-    bm.fill_rectangle(gc, BUTTON_MARGIN + BUTTON_SIZE + BUTTON_GAP, BUTTON_MARGIN, BUTTON_SIZE, BUTTON_SIZE)
-    # Bottom-left button
-    bm.fill_rectangle(gc, BUTTON_MARGIN, BUTTON_MARGIN + BUTTON_SIZE + BUTTON_GAP, BUTTON_SIZE, BUTTON_SIZE)
-    # Bottom-right button
-    bm.fill_rectangle(gc, BUTTON_MARGIN + BUTTON_SIZE + BUTTON_GAP, BUTTON_MARGIN + BUTTON_SIZE + BUTTON_GAP, BUTTON_SIZE, BUTTON_SIZE)
+    for i in range(4):
+        if buttons[i]['command']:
+            bx = BUTTON_MARGIN + (i % 2) * (BUTTON_SIZE + BUTTON_GAP)
+            by = BUTTON_MARGIN + (i // 2) * (BUTTON_SIZE + BUTTON_GAP)
+            bm.fill_rectangle(gc, bx, by, BUTTON_SIZE, BUTTON_SIZE)
     
     return bm
 
@@ -276,11 +273,13 @@ def main():
     
     # Parse button configurations
     buttons = []
+    has_command = False
     for i in range(4):
         btn_arg = getattr(args, f'button{i}')
         if btn_arg:
             icon_name = btn_arg[0]
             cmd = btn_arg[1]
+            has_command = True
             icon_path = get_icon_path(icon_name)
             if not icon_path:
                 print(f"Warning: icon '{icon_name}' not found for button {i}", file=sys.stderr)
@@ -290,6 +289,12 @@ def main():
             buttons.append({'icon': icon_img, 'command': cmd})
         else:
             buttons.append({'icon': None, 'command': None})
+    
+    # Check if at least one button has a command
+    if not has_command:
+        print("Error: at least one button must have a command specified", file=sys.stderr)
+        print("Usage: dockmenu.py -b0 ICON CMD [-b1 ICON CMD] ...", file=sys.stderr)
+        sys.exit(1)
     
     try:
         disp = display.Display(args.display)
@@ -337,7 +342,7 @@ def main():
             if not hasattr(win, 'shape_mask'):
                 shape.init(disp, ext_info)
             try:
-                shape_bm = create_shape_mask(root)
+                shape_bm = create_shape_mask(root, buttons)
                 win.shape_mask(shape.SO.Set, shape.SK.Bounding, 0, 0, shape_bm)
                 icon_win.shape_mask(shape.SO.Set, shape.SK.Bounding, 0, 0, shape_bm)
             except Exception as e:
@@ -357,6 +362,9 @@ def main():
             pixmap.fill_rectangle(gc, 0, 0, 64, 64)
             
             for i in range(4):
+                # Skip buttons without a command
+                if not buttons[i]['command']:
+                    continue
                 bx = BUTTON_MARGIN + (i % 2) * (BUTTON_SIZE + BUTTON_GAP)
                 by = BUTTON_MARGIN + (i // 2) * (BUTTON_SIZE + BUTTON_GAP)
                 is_pressed = (i == pressed_button)
@@ -386,7 +394,7 @@ def main():
                     bx = ev.event_x
                     by = ev.event_y
                     btn_idx = get_button_index(bx, by)
-                    if btn_idx >= 0 and buttons[btn_idx]['command']:
+                    if btn_idx >= 0 and btn_idx < len(buttons) and buttons[btn_idx]['command']:
                         pressed_button = btn_idx
                         render()
             
