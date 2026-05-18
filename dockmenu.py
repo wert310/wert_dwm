@@ -18,10 +18,10 @@ BORDER_COLOR = 0xff212121  # normbordercolor "#212121"
 SEL_BG_COLOR = 0xff657b83  # selbgcolor "#657b83"
 
 # Button grid layout (2x2 in a 64x64 window)
-# 4px margin around all edges, 2px gap between buttons
-BUTTON_MARGIN = 4  # margin from window edge
+# 6px margin around all edges, 2px gap between buttons
+BUTTON_MARGIN = 6  # margin from window edge
 BUTTON_GAP = 2     # gap between buttons
-BUTTON_SIZE = 27   # (64 - 2*margin - gap) / 2 = (64 - 8 - 2) / 2 = 27
+BUTTON_SIZE = 25   # (64 - 2*margin - gap) / 2 = (64 - 12 - 2) / 2 = 25
 
 
 def multiply_color(col, factor):
