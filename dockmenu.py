@@ -1,9 +1,10 @@
 #!/usr/bin/env nix-shell
-#!nix-shell -p python3 python3Packages.xlib python3Packages.pillow -i python
+#!nix-shell -p python3 python3Packages.xlib python3Packages.pillow python3Packages.cairosvg -i python
 """dockmenu.py - A dockapp with 4 beveled buttons in a grid to call arbitrary commands"""
 
 import sys
 import os
+import io
 import subprocess
 import argparse
 from Xlib import X, Xutil, display
@@ -16,9 +17,11 @@ BG_COLOR = 0xfffdf6e3  # normbgcolor "#fdf6e3"
 BORDER_COLOR = 0xff212121  # normbordercolor "#212121"
 SEL_BG_COLOR = 0xff657b83  # selbgcolor "#657b83"
 
-# Button grid layout (2x2, each 32x32 in a 64x64 window)
-BUTTON_SIZE = 32
-GRID_SIZE = 2
+# Button grid layout (2x2 in a 64x64 window)
+# 4px margin around all edges, 2px gap between buttons
+BUTTON_MARGIN = 4  # margin from window edge
+BUTTON_GAP = 2     # gap between buttons
+BUTTON_SIZE = 27   # (64 - 2*margin - gap) / 2 = (64 - 8 - 2) / 2 = 27
 
 
 def multiply_color(col, factor):
@@ -33,31 +36,48 @@ def multiply_color(col, factor):
 
 
 def get_icon_path(icon_name_or_file):
-    """Get icon path - either return file if exists, or search icon theme"""
+    """Get icon path following XDG spec - direct file, pixmaps, then XDG_DATA_DIRS icon themes"""
+    # 1. Direct file path
     if os.path.exists(icon_name_or_file):
         return icon_name_or_file
     
-    # Try direct lookup in /usr/share/pixmaps first (prefer PNG)
+    # 2. Check /usr/share/pixmaps (standard location for standalone icons)
     for ext in ['.png', '.xpm', '.svg']:
         path = f'/usr/share/pixmaps/{icon_name_or_file}{ext}'
         if os.path.exists(path):
             return path
     
-    # Try to find icon in icon theme using gtk-update-icon-cache paths
-    icon_paths = [
-        '/usr/share/icons',
-        os.path.expanduser('~/.icons'),
-    ]
+    # 3. Build list of icon search directories from XDG_DATA_DIRS
+    # Default: /usr/local/share:/usr/share per XDG spec
+    xdg_data_dirs = os.environ.get('XDG_DATA_DIRS', '/usr/local/share:/usr/share')
+    icon_dirs = [os.path.join(d, 'icons') for d in xdg_data_dirs.split(':')]
     
-    # Common icon themes - prefer PNG over SVG
-    themes = ['Adwaita', 'gnome', 'hicolor', 'breeze', 'elementary']
+    # Also check user's local icon directory
+    icon_dirs.append(os.path.expanduser('~/.icons'))
+    icon_dirs.append(os.path.expanduser('~/.local/share/icons'))
     
-    # First pass: look for PNG files
-    for icon_path in icon_paths:
-        if not os.path.exists(icon_path):
-            continue
+    # Filter to existing directories
+    icon_dirs = [d for d in icon_dirs if os.path.exists(d)]
+    
+    # 4. Search icon themes (PNG first, then SVG, then XPM)
+    # Common themes in priority order
+    themes = ['hicolor', 'Adwaita', 'gnome', 'breeze', 'elementary']
+    
+    # First pass: exact PNG match
+    for icon_dir in icon_dirs:
         for theme in themes:
-            theme_path = os.path.join(icon_path, theme)
+            theme_path = os.path.join(icon_dir, theme)
+            if not os.path.exists(theme_path):
+                continue
+            for root, dirs, files in os.walk(theme_path):
+                for f in files:
+                    if f == f'{icon_name_or_file}.png':
+                        return os.path.join(root, f)
+    
+    # Second pass: starts-with PNG match
+    for icon_dir in icon_dirs:
+        for theme in themes:
+            theme_path = os.path.join(icon_dir, theme)
             if not os.path.exists(theme_path):
                 continue
             for root, dirs, files in os.walk(theme_path):
@@ -65,37 +85,61 @@ def get_icon_path(icon_name_or_file):
                     if f.startswith(icon_name_or_file) and f.endswith('.png'):
                         return os.path.join(root, f)
     
-    # Second pass: look for XPM files
-    for icon_path in icon_paths:
-        if not os.path.exists(icon_path):
-            continue
+    # Third pass: exact SVG match
+    for icon_dir in icon_dirs:
         for theme in themes:
-            theme_path = os.path.join(icon_path, theme)
+            theme_path = os.path.join(icon_dir, theme)
             if not os.path.exists(theme_path):
                 continue
             for root, dirs, files in os.walk(theme_path):
                 for f in files:
-                    if f.startswith(icon_name_or_file) and f.endswith('.xpm'):
+                    if f == f'{icon_name_or_file}.svg':
+                        return os.path.join(root, f)
+    
+    # Fourth pass: starts-with SVG match
+    for icon_dir in icon_dirs:
+        for theme in themes:
+            theme_path = os.path.join(icon_dir, theme)
+            if not os.path.exists(theme_path):
+                continue
+            for root, dirs, files in os.walk(theme_path):
+                for f in files:
+                    if f.startswith(icon_name_or_file) and f.endswith('.svg'):
+                        return os.path.join(root, f)
+    
+    # Fifth pass: exact XPM match
+    for icon_dir in icon_dirs:
+        for theme in themes:
+            theme_path = os.path.join(icon_dir, theme)
+            if not os.path.exists(theme_path):
+                continue
+            for root, dirs, files in os.walk(theme_path):
+                for f in files:
+                    if f == f'{icon_name_or_file}.xpm':
                         return os.path.join(root, f)
     
     return None
 
 
 def create_shape_mask(root, size=64):
-    """Create shape mask for 4 buttons in 2x2 grid with small gaps"""
+    """Create shape mask for 4 buttons in 2x2 grid with margins and gaps"""
     bm = root.create_pixmap(64, 64, 1)
     gc = bm.create_gc()
     
-    # Fill with black (opaque)
+    # Fill with black (0 = transparent/cut out)
     gc.change(foreground=0)
     bm.fill_rectangle(gc, 0, 0, 64, 64)
     
-    # Cut out gaps between buttons (white = transparent)
+    # Draw buttons in white (1 = opaque/visible)
     gc.change(foreground=1)
-    # Vertical gap
-    bm.fill_rectangle(gc, 30, 2, 4, 60)
-    # Horizontal gap
-    bm.fill_rectangle(gc, 2, 30, 60, 4)
+    # Top-left button
+    bm.fill_rectangle(gc, BUTTON_MARGIN, BUTTON_MARGIN, BUTTON_SIZE, BUTTON_SIZE)
+    # Top-right button
+    bm.fill_rectangle(gc, BUTTON_MARGIN + BUTTON_SIZE + BUTTON_GAP, BUTTON_MARGIN, BUTTON_SIZE, BUTTON_SIZE)
+    # Bottom-left button
+    bm.fill_rectangle(gc, BUTTON_MARGIN, BUTTON_MARGIN + BUTTON_SIZE + BUTTON_GAP, BUTTON_SIZE, BUTTON_SIZE)
+    # Bottom-right button
+    bm.fill_rectangle(gc, BUTTON_MARGIN + BUTTON_SIZE + BUTTON_GAP, BUTTON_MARGIN + BUTTON_SIZE + BUTTON_GAP, BUTTON_SIZE, BUTTON_SIZE)
     
     return bm
 
@@ -150,12 +194,31 @@ def draw_button_background(pixmap, gc, x, y, size, pressed):
     pixmap.fill_rectangle(gc, x + size - 2, y + 2, 1, size - 3)
 
 
-def load_icon(icon_path, size=28):
+def load_icon(icon_path, size=BUTTON_SIZE - 8):
     """Load icon and return as PIL Image, centered on transparent background"""
     if not icon_path:
         return None
     
     try:
+        # Handle SVG files with minimal conversion
+        if icon_path.endswith('.svg'):
+            try:
+                import cairosvg
+                # Convert SVG to PNG in memory
+                png_data = cairosvg.svg2png(url=icon_path, output_width=size, output_height=size)
+                img = Image.open(io.BytesIO(png_data)).convert('RGBA')
+                return img
+            except ImportError:
+                # cairosvg not available, try to create a simple placeholder
+                print(f"Warning: SVG icon '{icon_path}' requires cairosvg (pip install cairosvg)", file=sys.stderr)
+                # Create a simple colored square as placeholder
+                img = Image.new('RGBA', (size, size), (100, 100, 100, 255))
+                return img
+            except Exception as e:
+                print(f"Error converting SVG: {e}", file=sys.stderr)
+                return None
+        
+        # Regular image files (PNG, XPM, etc.)
         img = Image.open(icon_path).convert('RGBA')
         img.thumbnail((size, size), Image.Resampling.LANCZOS)
         return img
@@ -182,13 +245,23 @@ def draw_icon_on_pixmap(pixmap, gc, icon_img, x, y, button_size):
 
 
 def get_button_index(x, y):
-    """Get button index (0-3) from coordinates, or -1 if in gap"""
-    # Check if in gap
-    if 30 <= x < 34 or 30 <= y < 34:
-        return -1
+    """Get button index (0-3) from coordinates, or -1 if in gap/margin"""
+    # Button boundaries
+    btn0_max = BUTTON_MARGIN + BUTTON_SIZE  # 31
+    btn1_min = BUTTON_MARGIN + BUTTON_SIZE + BUTTON_GAP  # 33
     
-    row = 0 if y < 32 else 1
-    col = 0 if x < 32 else 1
+    # Check if in gap or margin
+    if x < BUTTON_MARGIN or x >= BUTTON_MARGIN + BUTTON_SIZE * 2 + BUTTON_GAP:
+        return -1
+    if y < BUTTON_MARGIN or y >= BUTTON_MARGIN + BUTTON_SIZE * 2 + BUTTON_GAP:
+        return -1
+    if BUTTON_MARGIN + BUTTON_SIZE <= x < btn1_min:
+        return -1  # Vertical gap
+    if BUTTON_MARGIN + BUTTON_SIZE <= y < btn1_min:
+        return -1  # Horizontal gap
+    
+    row = 0 if y < btn1_min else 1
+    col = 0 if x < btn1_min else 1
     return row * 2 + col
 
 
@@ -223,13 +296,13 @@ def main():
         screen = disp.screen()
         root = screen.root
         
-        # Create windows with solid background
+        # Create windows with ParentRelative background (shows parent through shaped areas)
         win = root.create_window(0, 0, 64, 64, 0, screen.root_depth,
                                   X.InputOutput, X.CopyFromParent,
-                                  background_pixel=BORDER_COLOR)
+                                  background_pixmap=X.ParentRelative)
         icon_win = win.create_window(0, 0, 64, 64, 0, screen.root_depth,
                                       X.InputOutput, X.CopyFromParent,
-                                      background_pixel=BORDER_COLOR)
+                                      background_pixmap=X.ParentRelative)
         
         # Map icon window too
         icon_win.map()
@@ -258,33 +331,34 @@ def main():
         icon_win.change_attributes(event_mask=em)
         
         # Apply shape mask if SHAPE extension is available
-        try:
-            # Initialize shape extension
-            ext_info = disp.query_extension('SHAPE')
-            if ext_info:
+        ext_info = disp.query_extension('SHAPE')
+        if ext_info:
+            # Check if already initialized (methods already registered)
+            if not hasattr(win, 'shape_mask'):
                 shape.init(disp, ext_info)
+            try:
                 shape_bm = create_shape_mask(root)
                 win.shape_mask(shape.SO.Set, shape.SK.Bounding, 0, 0, shape_bm)
                 icon_win.shape_mask(shape.SO.Set, shape.SK.Bounding, 0, 0, shape_bm)
-        except Exception:
-            # SHAPE extension not available, continue without it
-            pass
+            except Exception as e:
+                print(f"Warning: failed to apply shape mask: {e}", file=sys.stderr)
         
         # Create pixmap for double buffering
         pixmap = root.create_pixmap(64, 64, screen.root_depth)
         gc = pixmap.create_gc()
-        # Fill pixmap with background color
-        gc.change(foreground=BORDER_COLOR)
-        pixmap.fill_rectangle(gc, 0, 0, 64, 64)
         
         # Track pressed button
         pressed_button = -1
         
         def render():
             """Render the current state to pixmap and copy to window"""
+            # First fill pixmap with border color (for the button backgrounds)
+            gc.change(foreground=BORDER_COLOR)
+            pixmap.fill_rectangle(gc, 0, 0, 64, 64)
+            
             for i in range(4):
-                bx = (i % 2) * BUTTON_SIZE
-                by = (i // 2) * BUTTON_SIZE
+                bx = BUTTON_MARGIN + (i % 2) * (BUTTON_SIZE + BUTTON_GAP)
+                by = BUTTON_MARGIN + (i // 2) * (BUTTON_SIZE + BUTTON_GAP)
                 is_pressed = (i == pressed_button)
                 draw_button_background(pixmap, gc, bx, by, BUTTON_SIZE, is_pressed)
                 draw_icon_on_pixmap(pixmap, gc, buttons[i]['icon'], bx, by, BUTTON_SIZE)
