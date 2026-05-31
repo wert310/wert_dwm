@@ -219,6 +219,7 @@ static void focus(Client *c);
 static void focusin(XEvent *e);
 static void focusmon(const Arg *arg);
 static void focusstack(const Arg *arg);
+static Bool bordershapematches(Client *c);
 static unsigned long getcolor(const char *colstr);
 static Bool getrootptr(int *x, int *y);
 static long getstate(Window w);
@@ -264,6 +265,7 @@ static void run(void);
 static void scan(void);
 static Bool sendevent(Client *c, Atom proto);
 static void sendmon(Client *c, Monitor *m);
+static void shapenotify(XEvent *e);
 static void setborder(Client *c, enum BorderType state);
 static void setshape(Client *c);
 static void setclientstate(Client *c, long state);
@@ -312,6 +314,7 @@ static int sw, sh;           /* X display screen geometry width, height */
 static int bh, blw = 0;      /* bar geometry */
 static int (*xerrorxlib)(Display *, XErrorEvent *);
 static unsigned int numlockmask = 0;
+static int shape_event_base = -1;
 static void (*handler[LASTEvent]) (XEvent *) = {
   [ButtonPress] = buttonpress,
   [ButtonRelease] = buttonrelease,
@@ -1697,6 +1700,8 @@ void manage(Window w, XWindowAttributes *wa) {
   updatewmhints(c);
   XSelectInput(dpy, w, EnterWindowMask|LeaveWindowMask|PointerMotionMask
                |FocusChangeMask|PropertyChangeMask|StructureNotifyMask);
+  if(shape_event_base >= 0)
+    XShapeSelectInput(dpy, w, ShapeNotifyMask);
   grabbuttons(c, False);
   if(!c->isfloating)
     c->isfloating = c->oldstate = trans != None || c->isfixed;
@@ -1901,6 +1906,66 @@ void propertynotify(XEvent *e) {
   }
 }
 
+Bool bordershapematches(Client *c) {
+  Bool bounding_shaped, clip_shaped;
+  int x_bounding, y_bounding, x_clip, y_clip;
+  unsigned int w_bounding, h_bounding, w_clip, h_clip;
+  int default_x, default_y, default_w, default_h;
+  int shape_x, shape_y, shape_w, shape_h;
+  int want_x1, want_y1, want_x2, want_y2;
+
+  if(shape_event_base < 0 || !c || c->isdock || c->w <= 0 || c->h <= 0)
+    return True;
+
+  if(!XShapeQueryExtents(dpy, c->win,
+                         &bounding_shaped, &x_bounding, &y_bounding, &w_bounding, &h_bounding,
+                         &clip_shaped, &x_clip, &y_clip, &w_clip, &h_clip))
+    return True;
+
+  default_x = -c->bw;
+  default_y = -c->bw;
+  default_w = c->w + 2 * c->bw;
+  default_h = c->h + 2 * c->bw;
+
+  shape_x = -1;
+  shape_y = -(int) borderpx;
+  shape_w = c->w + 2;
+  shape_h = c->h + titlepx + bottompx + 4;
+
+  want_x1 = MAX(default_x, shape_x);
+  want_y1 = MAX(default_y, shape_y);
+  want_x2 = MIN(default_x + default_w, shape_x + shape_w);
+  want_y2 = MIN(default_y + default_h, shape_y + shape_h);
+
+  if(want_x2 <= want_x1 || want_y2 <= want_y1)
+    return !bounding_shaped;
+
+  return bounding_shaped
+      && x_bounding == want_x1
+      && y_bounding == want_y1
+      && w_bounding == (unsigned int)(want_x2 - want_x1)
+      && h_bounding == (unsigned int)(want_y2 - want_y1);
+}
+
+void shapenotify(XEvent *e) {
+  XShapeEvent *ev = (XShapeEvent *)e;
+  Client *c;
+
+  if(ev->kind != ShapeBounding)
+    return;
+
+  if(!(c = wintoclient(ev->window)) || c->isdock)
+    return;
+
+  /* Chromium / Electron occasionally rewrites ShapeBounding on X11.
+   * Reapply only our mask here, not the full border pixmap, to minimize
+   * how long the temporary wrong shape stays visible. */
+  if(!bordershapematches(c)) {
+    setshape(c);
+    XSync(dpy, False);
+  }
+}
+
 void quit(const Arg *arg) {
   running = False;
 }
@@ -2035,9 +2100,12 @@ void run(void) {
   XEvent ev;
   /* main event loop */
   XSync(dpy, False);
-  while(running && !XNextEvent(dpy, &ev))
-    if(handler[ev.type])
+  while(running && !XNextEvent(dpy, &ev)) {
+    if(shape_event_base >= 0 && ev.type == shape_event_base + ShapeNotify)
+      shapenotify(&ev);
+    else if(ev.type < LASTEvent && handler[ev.type])
       handler[ev.type](&ev); /* call handler */
+  }
 }
 
 void scan(void) {
@@ -2739,9 +2807,12 @@ void setup(void) {
   bh = dc.h = dc.font.height + 2;
   bh +=2; // black border around the bar
   updategeom();
-  int _1, _2;
-  if(!XShapeQueryExtension(dpy, &_1, &_2)) {
-    fprintf(stderr, "dwm: No SHAPE extension available, I'll look crappy.\n");
+  {
+    int shape_error_base;
+    if(!XShapeQueryExtension(dpy, &shape_event_base, &shape_error_base)) {
+      shape_event_base = -1;
+      fprintf(stderr, "dwm: No SHAPE extension available, I'll look crappy.\n");
+    }
   }
   /* init atoms */
   wmatom[WMProtocols] = XInternAtom(dpy, "WM_PROTOCOLS", False);
