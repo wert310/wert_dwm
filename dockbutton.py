@@ -119,10 +119,18 @@ def main():
         win.change_attributes(event_mask=em)
         icon_win.change_attributes(event_mask=em)
         
-        # Apply shape
-        bm = create_shape_bitmap(root, args.icon, args.size)
-        win.shape_mask(shape.SO.Set, shape.SK.Bounding, 0, 0, bm)
-        icon_win.shape_mask(shape.SO.Set, shape.SK.Bounding, 0, 0, bm)
+        # Apply shape mask if SHAPE extension is available
+        ext_info = disp.query_extension('SHAPE')
+        if ext_info:
+            # Check if already initialized (methods already registered)
+            if not hasattr(win, 'shape_mask'):
+                shape.init(disp, ext_info)
+            try:
+                bm = create_shape_bitmap(root, args.icon, args.size)
+                win.shape_mask(shape.SO.Set, shape.SK.Bounding, 0, 0, bm)
+                icon_win.shape_mask(shape.SO.Set, shape.SK.Bounding, 0, 0, bm)
+            except Exception as e:
+                print(f"Warning: failed to apply shape mask: {e}", file=sys.stderr)
         
         # Map windows
         win.map()

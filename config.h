@@ -74,7 +74,7 @@ static Key keys[] = {
   { MODKEY|ControlMask,           XK_t,                spawn,          {.v = termcmd } },
   { 0,                            XK_F10,              togglescratch,  {.v = scratchpadcmd } },
   { 0,                            XK_Menu,              togglescratch,  {.v = scratchpadcmd } },
-  { MODKEY,                       XK_o,                spawn,          CMD("networkmanager_dmenu") },
+//  { MODKEY,                       XK_o,                spawn,          CMD("networkmanager_dmenu") },
   { MODKEY,                       XK_F12,              spawn,          CMD("systemctl", "suspend") },
   { MODKEY,                       XK_F5,               spawn,          CMD("xbacklight", "-8") },
   { MODKEY,                       XK_F6,               spawn,          CMD("xbacklight", "+8") },
