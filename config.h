@@ -13,6 +13,7 @@ static const unsigned int titlepx   = borderpx - 2; /* title bar size */
 static const unsigned int bottompx  = borderpx / 3; /* bottom bar size */
 static const unsigned int snap      = 8;        /* snap pixel */
 static const unsigned int gappx     = 24;        /* useless gap between windows */
+static const unsigned int barmargin = 6;         /* gap around the floating bar */
 static const Bool monoclegap        = True;     /* show gap in monocle and single window mode */
 static const Bool showbar           = True;     /* False means no bar */
 static const Bool topbar            = True;     /* False means bottom bar */

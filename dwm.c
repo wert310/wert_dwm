@@ -208,7 +208,9 @@ static void drawbars(void);
 static void drawdockbg(Window win);
 static Bool isdockapp(Client *c);
 static void drawsquare(Bool filled, Bool empty, Bool invert, unsigned long col[ColLast]);
-static void drawtext(const char *text, unsigned long col[ColLast], Bool invert);
+static void drawtext(const char *text, unsigned long col[ColLast], Bool invert, Bool box);
+static void drawwell(int x, int y, int w, int h, unsigned long color);
+static void drawbeveledbackground(Drawable d, int x, int y, int w, int h, Bool inverted);
 static void drawwindowicon(Window win, Client *c, int x, int y, int w, int h);
 static void drawminimizedtile(Client *c);
 static void createminimizedtile(Client *c);
@@ -572,7 +574,7 @@ void updatedockpos(Monitor *m) {
       m->dockw = 64;
       m->dockh = m->mh;
       m->dockx = m->mx + m->mw - m->dockw;
-      m->docky = m->my + (m->showbar && m->topbar ? bh : 0);
+      m->docky = m->my; // full height, the bar floats left of it
     } else {
       m->dockw = 0;
       m->dockh = 0;
@@ -630,7 +632,8 @@ void buttonpress(XEvent *e) {
     focus(NULL);
   }
   if(ev->window == selmon->barwin) {
-    i = x = 0;
+    i = 0;
+    x = barmargin + 3;
     do
       x += TEXTW(tags[i]);
     while(ev->x >= x && ++i < LENGTH(tags));
@@ -638,9 +641,9 @@ void buttonpress(XEvent *e) {
       click = ClkTagBar;
       arg.ui = 1 << i;
     }
-    else if(ev->x < x + blw)
+    else if(ev->x < x + 4 + blw)
       click = ClkLtSymbol;
-    else if(ev->x > selmon->ww - TEXTW(stext))
+    else if(ev->x >= selmon->ww - barmargin - 3 - TEXTW(stext))
       click = ClkStatusText;
     else
       click = ClkWinTitle;
@@ -1098,26 +1101,41 @@ Monitor *dirtomon(int dir) {
 }
 
 void drawbar(Monitor *m) {
-  int x;
+  int x, w;
   unsigned int i, occ = 0, urg = 0;
   unsigned long *col;
   Client *c;
+  // floating panel: outline + bevel + 1px padding around the wells
+  // ends before the dock column, if any (m->ww excludes it)
+  XRectangle panel = { barmargin, m->topbar ? barmargin : 0, m->ww - 2*barmargin, dc.h + 6 };
 
+  XShapeCombineRectangles(dpy, m->barwin, ShapeBounding, 0, 0, &panel, 1, ShapeSet, Unsorted);
+  // black outline + 1px bevel, like the window title bars
   XSetForeground(dpy, dc.gc, dc.norm[ColBorder]);
-  XFillRectangle(dpy, dc.drawable, dc.gc, 0, 0, m->ww_org, bh+2);
+  XFillRectangle(dpy, dc.drawable, dc.gc, panel.x, panel.y, panel.width, panel.height);
+  XSetForeground(dpy, dc.gc, dc.sel[ColBG]);
+  XFillRectangle(dpy, dc.drawable, dc.gc, panel.x+1, panel.y+1, panel.width-2, panel.height-2);
+  XSetForeground(dpy, dc.gc, multiplycolor(dc.sel[ColBG], 1.55));
+  XFillRectangle(dpy, dc.drawable, dc.gc, panel.x+1, panel.y+1, panel.width-2, 1);
+  XFillRectangle(dpy, dc.drawable, dc.gc, panel.x+1, panel.y+1, 1, panel.height-2);
+  XSetForeground(dpy, dc.gc, multiplycolor(dc.sel[ColBG], 0.5));
+  XFillRectangle(dpy, dc.drawable, dc.gc, panel.x+2, panel.y+panel.height-2, panel.width-3, 1);
+  XFillRectangle(dpy, dc.drawable, dc.gc, panel.x+panel.width-2, panel.y+1, 1, panel.height-2);
 
   for(c = m->clients; c; c = c->next) {
     occ |= c->tags;
     if(c->isurgent)
       urg |= c->tags;
   };
-  // black border around the bar
-  dc.x = 1;
-  dc.y = 1;
+  dc.x = panel.x + 3;
+  dc.y = panel.y + 3;
+  for(i = 0, w = 0; i < LENGTH(tags); i++)
+    w += TEXTW(tags[i]);
+  drawwell(dc.x, dc.y, w, dc.h, dc.norm[ColBG]);
   for(i = 0; i < LENGTH(tags); i++) {
     dc.w = TEXTW(tags[i]);
     col = m->tagset[m->seltags] & 1 << i ? dc.sel : dc.norm;
-    drawtext(tags[i], col, urg & 1 << i);
+    drawtext(tags[i], col, urg & 1 << i, col == dc.sel || urg & 1 << i);
     drawsquare(((m == selmon && selmon->sel && selmon->sel->tags & 1 << i) ||
                 (occ & 1<<i && m->tagset[m->seltags] & 1 << i)),
                occ & 1 << i, urg & 1 << i, col);
@@ -1130,32 +1148,49 @@ void drawbar(Monitor *m) {
 
     dc.x += dc.w;
   }
+  dc.x += 4;
   dc.w = blw = TEXTW(m->ltsymbol);
-  drawtext(m->ltsymbol, dc.norm, False);
-  dc.x += dc.w;
+  drawtext(m->ltsymbol, dc.sel, False, True);
+  dc.x += dc.w + 4;
   x = dc.x;
   /* status is drawn on all monitors */
   dc.w = TEXTW(stext);
-  dc.x = m->ww_org - dc.w -1;
+  dc.x = panel.x + panel.width - 3 - dc.w;
   if(dc.x < x) {
     dc.x = x;
-    dc.w = m->ww_org - x;
+    dc.w = panel.x + panel.width - 3 - x;
   }
-  drawtext(stext, dc.norm, False);
+  drawwell(dc.x, dc.y, dc.w, dc.h, dc.norm[ColBG]);
+  drawtext(stext, dc.norm, False, False);
   // // Line under status
   // XSetForeground(dpy, dc.gc, dc.sel[ColBorder]);
   // int h1 = dc.font.ascent + dc.font.descent;
   // XFillRectangle(dpy, dc.drawable, dc.gc, dc.x, dc.y+h1+1, dc.w, 1);
 
-  if((dc.w = dc.x - x) > bh) {
-    dc.x = x;
-    if(m->sel) {
-      col = m == selmon ? dc.sel : dc.norm;
-      drawtext(m->sel->name, col, False);
-      drawsquare(m->sel->isfixed, m->sel->isfloating, False, col);
+  // title slot, left out when there is no active window;
+  // on inactive monitors the title sits on the panel itself
+  if((dc.w = dc.x - 4 - x) > dc.h && m->sel) {
+    col = dc.sel;
+    if(m == selmon)
+      drawwell(x, dc.y, dc.w, dc.h, col[ColBG]);
+    // same float mark as the title bar, against the right end of the slot
+    if(m->sel->isfloating) {
+      int fx = x + dc.w - titlepx + 2, fy = dc.y + dc.h/2 - 2;
+      XSetForeground(dpy, dc.gc, multiplycolor(col[ColBG], 1.55));
+      XFillRectangle(dpy, dc.drawable, dc.gc, fx, fy, 5, 1);
+      XFillRectangle(dpy, dc.drawable, dc.gc, fx, fy, 1, 5);
+      XSetForeground(dpy, dc.gc, multiplycolor(col[ColBG], 0.5));
+      XFillRectangle(dpy, dc.drawable, dc.gc, fx, fy + 4, 5, 1);
+      XFillRectangle(dpy, dc.drawable, dc.gc, fx + 4, fy, 1, 5);
     }
-    else
-      drawtext(NULL, dc.norm, False);
+    if((w = TEXTW(m->sel->name)) < dc.w - 2*dc.h) {
+      dc.x = x + (dc.w - w) / 2;
+      dc.w = w;
+    } else {
+      dc.x = x;
+      dc.w -= m->sel->isfloating ? dc.h : 0;
+    }
+    drawtext(m->sel->name, col, False, False);
   }
   XCopyArea(dpy, dc.drawable, m->barwin, dc.gc, 0, 0, m->ww_org, bh, 0, 0);
   XSync(dpy, False);
@@ -1172,30 +1207,49 @@ void drawsquare(Bool filled, Bool empty, Bool invert, unsigned long col[ColLast]
   int x;
 
   XSetForeground(dpy, dc.gc, col[invert ? ColBG : ColFG]);
-  x = (dc.font.ascent + dc.font.descent + 2) / 4;
+  x = 3; // 4x4 square, independent of font and bar padding
   if(filled) {
     // XFillRectangle(dpy, dc.drawable, dc.gc, dc.x+1, dc.y+1, x+1, x+1);
     XSetForeground(dpy, dc.gc, multiplycolor(col[invert ? ColFG : ColBG], 1.55));
-    XDrawRectangle(dpy, dc.drawable, dc.gc, dc.x+1, dc.y+1, x, x);
+    XFillRectangle(dpy, dc.drawable, dc.gc, dc.x+2, dc.y+1+x, x, 1);
+    XFillRectangle(dpy, dc.drawable, dc.gc, dc.x+1+x, dc.y+2, 1, x);
     XSetForeground(dpy, dc.gc, multiplycolor(col[invert ? ColFG : ColBG], 0.5));
-    XDrawLine(dpy, dc.drawable, dc.gc, dc.x+1, dc.y+1, dc.x+1+x, dc.y+1);
-    XDrawLine(dpy, dc.drawable, dc.gc, dc.x+1, dc.y+1, dc.x+1, dc.y+1+x);
-  } else if(empty)
-    XDrawRectangle(dpy, dc.drawable, dc.gc, dc.x+1, dc.y+1, x, x);
+    XFillRectangle(dpy, dc.drawable, dc.gc, dc.x+1, dc.y+1, x+1, 1);
+    XFillRectangle(dpy, dc.drawable, dc.gc, dc.x+1, dc.y+1, 1, x+1);
+  } else if(empty) {
+    XFillRectangle(dpy, dc.drawable, dc.gc, dc.x+1, dc.y+1, x+1, 1);
+    XFillRectangle(dpy, dc.drawable, dc.gc, dc.x+1, dc.y+1+x, x+1, 1);
+    XFillRectangle(dpy, dc.drawable, dc.gc, dc.x+1, dc.y+1, 1, x+1);
+    XFillRectangle(dpy, dc.drawable, dc.gc, dc.x+1+x, dc.y+1, 1, x+1);
+  }
 }
 
-void drawtext(const char *text, unsigned long col[ColLast], Bool invert) {
+// 1px edges as fills: dc.gc has line width 1, which drops a line's last pixel
+void drawwell(int x, int y, int w, int h, unsigned long color) {
+  XSetForeground(dpy, dc.gc, color);
+  XFillRectangle(dpy, dc.drawable, dc.gc, x, y, w, h);
+  XSetForeground(dpy, dc.gc, multiplycolor(color, 0.5));
+  XFillRectangle(dpy, dc.drawable, dc.gc, x, y, w, 1);
+  XFillRectangle(dpy, dc.drawable, dc.gc, x, y, 1, h);
+  XSetForeground(dpy, dc.gc, multiplycolor(color, 1.55));
+  XFillRectangle(dpy, dc.drawable, dc.gc, x+1, y+h-1, w-1, 1);
+  XFillRectangle(dpy, dc.drawable, dc.gc, x+w-1, y+1, 1, h-1);
+}
+
+void drawtext(const char *text, unsigned long col[ColLast], Bool invert, Bool box) {
   char buf[256];
   int i, x, y, h, len, olen;
   unsigned long color = col[invert ? ColFG : ColBG];
 
-  XSetForeground(dpy, dc.gc, color);
-  XFillRectangle(dpy, dc.drawable, dc.gc, dc.x, dc.y, dc.w, dc.h);
-  XSetForeground(dpy, dc.gc, multiplycolor(color, col == dc.norm ? 1 : 1.55));
-  XDrawRectangle(dpy, dc.drawable, dc.gc, dc.x, dc.y, dc.w-1, dc.h-1);
-  XSetForeground(dpy, dc.gc, multiplycolor(color, col == dc.norm ? 1 : 0.5));
-  XDrawLine(dpy, dc.drawable, dc.gc, dc.x, dc.y+dc.h-1, dc.x+dc.w, dc.y+dc.h-1);
-  XDrawLine(dpy, dc.drawable, dc.gc, dc.x+dc.w-1, dc.y+dc.h-1, dc.x+dc.w-1, dc.y);
+  if(box) {
+    XSetForeground(dpy, dc.gc, color);
+    XFillRectangle(dpy, dc.drawable, dc.gc, dc.x, dc.y, dc.w, dc.h);
+    XSetForeground(dpy, dc.gc, multiplycolor(color, col == dc.norm ? 1 : 1.55));
+    XDrawRectangle(dpy, dc.drawable, dc.gc, dc.x, dc.y, dc.w-1, dc.h-1);
+    XSetForeground(dpy, dc.gc, multiplycolor(color, col == dc.norm ? 1 : 0.5));
+    XDrawLine(dpy, dc.drawable, dc.gc, dc.x, dc.y+dc.h-1, dc.x+dc.w, dc.y+dc.h-1);
+    XDrawLine(dpy, dc.drawable, dc.gc, dc.x+dc.w-1, dc.y+dc.h-1, dc.x+dc.w-1, dc.y);
+  }
 
   if(!text)
     return;
@@ -2175,32 +2229,32 @@ unsigned long multiplycolor(unsigned long col, double fact) {
   return (0xFF000000 & col) | (r << 16) | (g <<  8) | (b <<  0);
 }
 
-static void drawbeveledbackground(Pixmap pm, int size, Bool inverted) {
+static void drawbeveledbackground(Drawable pm, int x, int y, int w, int h, Bool inverted) {
   GC gc = XCreateGC(dpy, pm, 0, NULL);
 
   XSetForeground(dpy, gc, dc.norm[ColBorder]);
-  XFillRectangle(dpy, pm, gc, 0, 0, size, size);
+  XFillRectangle(dpy, pm, gc, x, y, w, h);
 
   XSetForeground(dpy, gc, dc.sel[ColBG]);
-  XFillRectangle(dpy, pm, gc, 2, 2, size - 4, size - 4);
+  XFillRectangle(dpy, pm, gc, x + 2, y + 2, w - 4, h - 4);
 
   float highlight_factor = inverted ? 0.5 : 1.55;
   float shadow_factor = inverted ? 1.55 : 0.5;
 
   XSetForeground(dpy, gc, multiplycolor(dc.sel[ColBG], highlight_factor));
-  XDrawLine(dpy, pm, gc, 2, 2, size - 3, 2);
-  XDrawLine(dpy, pm, gc, 2, 2, 2, size - 3);
+  XDrawLine(dpy, pm, gc, x + 2, y + 2, x + w - 3, y + 2);
+  XDrawLine(dpy, pm, gc, x + 2, y + 2, x + 2, y + h - 3);
 
   XSetForeground(dpy, gc, multiplycolor(dc.sel[ColBG], shadow_factor));
-  XDrawLine(dpy, pm, gc, 3, size - 3, size - 3, size - 3);
-  XDrawLine(dpy, pm, gc, size - 3, 3, size - 3, size - 3);
+  XDrawLine(dpy, pm, gc, x + 3, y + h - 3, x + w - 3, y + h - 3);
+  XDrawLine(dpy, pm, gc, x + w - 3, y + 3, x + w - 3, y + h - 3);
 
   XSetForeground(dpy, gc, multiplycolor(dc.sel[ColBG], highlight_factor));
-  XDrawRectangle(dpy, pm, gc, 1, 1, size - 3, size - 3);
+  XDrawRectangle(dpy, pm, gc, x + 1, y + 1, w - 3, h - 3);
 
   XSetForeground(dpy, gc, multiplycolor(dc.sel[ColBG], shadow_factor));
-  XDrawLine(dpy, pm, gc, 2, size - 2, size - 2, size - 2);
-  XDrawLine(dpy, pm, gc, size - 2, 2, size - 2, size - 2);
+  XDrawLine(dpy, pm, gc, x + 2, y + h - 2, x + w - 2, y + h - 2);
+  XDrawLine(dpy, pm, gc, x + w - 2, y + 2, x + w - 2, y + h - 2);
 
   XFreeGC(dpy, gc);
 }
@@ -2214,7 +2268,7 @@ static void drawdockbg(Window win) {
 
   Pixmap bg = XCreatePixmap(dpy, win, 64, 64, wa.depth);
 
-  drawbeveledbackground(bg, 64, False);
+  drawbeveledbackground(bg, 0, 0, 64, 64, False);
 
   XSetWindowBackgroundPixmap(dpy, win, bg);
   XClearWindow(dpy, win);
@@ -2352,7 +2406,7 @@ void drawminimizedtile(Client *c) {
 
   Pixmap bg = XCreatePixmap(dpy, c->minwin, 64, 64, wa.depth);
 
-  drawbeveledbackground(bg, 64, c == minimizedtilepressedclient);
+  drawbeveledbackground(bg, 0, 0, 64, 64, c == minimizedtilepressedclient);
 
   int icon_drawn = 0;
   int format;
@@ -2806,8 +2860,8 @@ void setup(void) {
   initfont(font);
   sw = DisplayWidth(dpy, screen);
   sh = DisplayHeight(dpy, screen);
-  bh = dc.h = dc.font.height + 2;
-  bh +=2; // black border around the bar
+  dc.h = dc.font.height + 2;
+  bh = dc.h + 6 + barmargin; // floating panel around the wells
   updategeom();
   {
     int shape_error_base;
