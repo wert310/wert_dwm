@@ -1,3 +1,4 @@
 dwm
 dwm.o
 *.swp
+__pycache__/

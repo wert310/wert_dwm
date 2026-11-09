@@ -1284,6 +1284,8 @@ void focus(Client *c) {
       setborder(c, StateFocused);
       setfocus(c);
     }
+    else
+      XSetInputFocus(dpy, c->win, RevertToPointerRoot, CurrentTime);
   }
   else
     XSetInputFocus(dpy, root, RevertToPointerRoot, CurrentTime);

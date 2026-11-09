@@ -23,6 +23,7 @@ dunst -conf ~/.dwm/config/dunstrc &
 [[ -e ~/.fehbg ]] && ~/.fehbg || feh --bg-scale ~/.dwm/images/bg.jpg
 
 ~/.dwm/dwm-statusbar &
+( sleep 2; ~/.dwm/dwm-dock; ) &
 while true; do
   ~/.dwm/dwm 2>&1 >>  ~/.dwm.log
 done
