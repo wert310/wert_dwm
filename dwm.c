@@ -210,6 +210,7 @@ static Bool isdockapp(Client *c);
 static void drawsquare(Bool filled, Bool empty, Bool invert, unsigned long col[ColLast]);
 static void drawtext(const char *text, unsigned long col[ColLast], Bool invert, Bool box);
 static void drawwell(int x, int y, int w, int h, unsigned long color);
+static void drawgroove(int x, int y, int h);
 static void drawbeveledbackground(Drawable d, int x, int y, int w, int h, Bool inverted);
 static void drawwindowicon(Window win, Client *c, int x, int y, int w, int h);
 static void drawminimizedtile(Client *c);
@@ -641,9 +642,9 @@ void buttonpress(XEvent *e) {
       click = ClkTagBar;
       arg.ui = 1 << i;
     }
-    else if(ev->x < x + 4 + blw)
+    else if(ev->x < x + 2 + 3 + blw)
       click = ClkLtSymbol;
-    else if(ev->x >= selmon->ww - barmargin - 3 - TEXTW(stext))
+    else if(ev->x >= selmon->ww - barmargin - 4 - TEXTW(stext))
       click = ClkStatusText;
     else
       click = ClkWinTitle;
@@ -1136,9 +1137,14 @@ void drawbar(Monitor *m) {
     dc.w = TEXTW(tags[i]);
     col = m->tagset[m->seltags] & 1 << i ? dc.sel : dc.norm;
     drawtext(tags[i], col, urg & 1 << i, col == dc.sel || urg & 1 << i);
+    // in the well tags have no bevel: the square starts at the tag's edge,
+    // except on the first tag where the well's own edge is
+    x = (i > 0 && col == dc.norm && !(urg & 1 << i));
+    dc.x -= x;
     drawsquare(((m == selmon && selmon->sel && selmon->sel->tags & 1 << i) ||
                 (occ & 1<<i && m->tagset[m->seltags] & 1 << i)),
                occ & 1 << i, urg & 1 << i, col);
+    dc.x += x;
    // // orange line under number
    // if (m->tagset[m->seltags] & 1 << i) {
    //   XSetForeground(dpy, dc.gc, col[ColBorder]);
@@ -1148,31 +1154,34 @@ void drawbar(Monitor *m) {
 
     dc.x += dc.w;
   }
-  dc.x += 4;
+  // mode between two separators, like the title bar icon
+  dc.x += 2;
+  drawgroove(dc.x, panel.y + 1, panel.height - 2);
+  dc.x += 3;
   dc.w = blw = TEXTW(m->ltsymbol);
-  drawtext(m->ltsymbol, dc.sel, False, True);
-  dc.x += dc.w + 4;
+  drawtext(m->ltsymbol, dc.sel, False, False);
+  dc.x += dc.w;
+  drawgroove(dc.x, panel.y + 1, panel.height - 2);
+  dc.x += 3;
   x = dc.x;
   /* status is drawn on all monitors */
   dc.w = TEXTW(stext);
-  dc.x = panel.x + panel.width - 3 - dc.w;
+  dc.x = panel.x + panel.width - 4 - dc.w; // 2px from the bevel, the light well edge needs room
   if(dc.x < x) {
     dc.x = x;
-    dc.w = panel.x + panel.width - 3 - x;
+    dc.w = panel.x + panel.width - 4 - x;
   }
   drawwell(dc.x, dc.y, dc.w, dc.h, dc.norm[ColBG]);
   drawtext(stext, dc.norm, False, False);
+  drawgroove(dc.x - 2 - 3, panel.y + 1, panel.height - 2);
   // // Line under status
   // XSetForeground(dpy, dc.gc, dc.sel[ColBorder]);
   // int h1 = dc.font.ascent + dc.font.descent;
   // XFillRectangle(dpy, dc.drawable, dc.gc, dc.x, dc.y+h1+1, dc.w, 1);
 
-  // title slot, left out when there is no active window;
-  // on inactive monitors the title sits on the panel itself
-  if((dc.w = dc.x - 4 - x) > dc.h && m->sel) {
+  // title on the panel between the separators, left out when there is no active window
+  if((dc.w = dc.x - 2 - 3 - x) > dc.h && m->sel) {
     col = dc.sel;
-    if(m == selmon)
-      drawwell(x, dc.y, dc.w, dc.h, col[ColBG]);
     // same float mark as the title bar, against the right end of the slot
     if(m->sel->isfloating) {
       int fx = x + dc.w - titlepx + 2, fy = dc.y + dc.h/2 - 2;
@@ -1216,6 +1225,16 @@ void drawsquare(Bool filled, Bool empty, Bool invert, unsigned long col[ColLast]
     XSetForeground(dpy, dc.gc, multiplycolor(col[invert ? ColFG : ColBG], 0.5));
     XFillRectangle(dpy, dc.drawable, dc.gc, dc.x+1, dc.y+1, x+1, 1);
     XFillRectangle(dpy, dc.drawable, dc.gc, dc.x+1, dc.y+1, 1, x+1);
+  } else if(empty && col == dc.norm && !invert) {
+    // raised slate square on the cream well, like the float mark
+    XSetForeground(dpy, dc.gc, dc.sel[ColBG]);
+    XFillRectangle(dpy, dc.drawable, dc.gc, dc.x+1, dc.y+1, x+1, x+1);
+    XSetForeground(dpy, dc.gc, multiplycolor(dc.sel[ColBG], 1.55));
+    XFillRectangle(dpy, dc.drawable, dc.gc, dc.x+1, dc.y+1, x+1, 1);
+    XFillRectangle(dpy, dc.drawable, dc.gc, dc.x+1, dc.y+1, 1, x+1);
+    XSetForeground(dpy, dc.gc, multiplycolor(dc.sel[ColBG], 0.5));
+    XFillRectangle(dpy, dc.drawable, dc.gc, dc.x+1, dc.y+1+x, x+1, 1);
+    XFillRectangle(dpy, dc.drawable, dc.gc, dc.x+1+x, dc.y+1, 1, x+1);
   } else if(empty) {
     XFillRectangle(dpy, dc.drawable, dc.gc, dc.x+1, dc.y+1, x+1, 1);
     XFillRectangle(dpy, dc.drawable, dc.gc, dc.x+1, dc.y+1+x, x+1, 1);
@@ -1224,14 +1243,25 @@ void drawsquare(Bool filled, Bool empty, Bool invert, unsigned long col[ColLast]
   }
 }
 
+// vertical separator, same as the title bar ones: shadow | black | highlight
+void drawgroove(int x, int y, int h) {
+  XSetForeground(dpy, dc.gc, multiplycolor(dc.sel[ColBG], 0.5));
+  XFillRectangle(dpy, dc.drawable, dc.gc, x, y, 1, h);
+  XSetForeground(dpy, dc.gc, dc.norm[ColBorder]);
+  XFillRectangle(dpy, dc.drawable, dc.gc, x+1, y, 1, h);
+  XSetForeground(dpy, dc.gc, multiplycolor(dc.sel[ColBG], 1.55));
+  XFillRectangle(dpy, dc.drawable, dc.gc, x+2, y, 1, h);
+}
+
 // 1px edges as fills: dc.gc has line width 1, which drops a line's last pixel
 void drawwell(int x, int y, int w, int h, unsigned long color) {
   XSetForeground(dpy, dc.gc, color);
   XFillRectangle(dpy, dc.drawable, dc.gc, x, y, w, h);
-  XSetForeground(dpy, dc.gc, multiplycolor(color, 0.5));
+  // edges come from the panel the well is cut into, not from the fill
+  XSetForeground(dpy, dc.gc, multiplycolor(dc.sel[ColBG], 0.5));
   XFillRectangle(dpy, dc.drawable, dc.gc, x, y, w, 1);
   XFillRectangle(dpy, dc.drawable, dc.gc, x, y, 1, h);
-  XSetForeground(dpy, dc.gc, multiplycolor(color, 1.55));
+  XSetForeground(dpy, dc.gc, multiplycolor(dc.sel[ColBG], 1.55));
   XFillRectangle(dpy, dc.drawable, dc.gc, x+1, y+h-1, w-1, 1);
   XFillRectangle(dpy, dc.drawable, dc.gc, x+w-1, y+1, 1, h-1);
 }
