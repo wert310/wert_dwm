@@ -60,6 +60,8 @@
 #define HEIGHT(X)               ((X)->h + (X)->bw + (bottompx+2) + gappx)
 #define TAGMASK                 ((1 << LENGTH(tags)) - 1)
 #define TEXTW(X)                (textnw(X, strlen(X)) + dc.font.height)
+#define PAGERCW                 18      /* tag cell in the pager tile */
+#define PAGERCH                 12
 #define STATEAUTO(c)            (c->mon == selmon && c->mon->sel == c ? StateFocused : StateNormal)
 
 /* enums */
@@ -115,6 +117,7 @@ typedef struct {
   int x, y, w, h;
   unsigned long norm[ColLast];
   unsigned long sel[ColLast];
+  unsigned long well[ColLast];   // tags and status wells in the bar and pager tile
   Drawable drawable;
   GC gc;
   struct {
@@ -161,6 +164,7 @@ struct Monitor {
   Client *minimized;       // Head of minimized windows list
   Monitor *next;
   Window barwin;
+  Window pagerwin;         // dock tile with tags and mode while the bar is hidden
   const Layout *lt[2];
   Pertag *pertag;
 };
@@ -205,6 +209,8 @@ static void die(const char *errstr, ...);
 static Monitor *dirtomon(int dir);
 static void drawbar(Monitor *m);
 static void drawbars(void);
+static void drawpager(Monitor *m, unsigned int occ, unsigned int urg);
+static void drawcentered(const char *text, int x, int y, int w, int h, unsigned long color);
 static void drawdockbg(Window win);
 static Bool isdockapp(Client *c);
 static void drawsquare(Bool filled, Bool empty, Bool invert, unsigned long col[ColLast]);
@@ -358,7 +364,6 @@ struct Pertag {
   float mfacts[LENGTH(tags) + 1];            /* mfacts per tag */
   unsigned int sellts[LENGTH(tags) + 1];     /* selected layouts */
   const Layout *ltidxs[LENGTH(tags) + 1][2]; /* matrix of tags and layouts indexes */
-  Bool showbars[LENGTH(tags) + 1];           /* display bar for the current tag */
 };
 
 static unsigned int scratchtag = 1 << LENGTH(tags);
@@ -568,14 +573,15 @@ void updatedockpos(Monitor *m) {
   for(c = m->minimized; c; c = c->minimizednext)
     mincount++;
 
-  // Only reduce window area if there are dockapps OR minimized windows
-  if(dockcount > 0 || mincount > 0) {
+  // Only reduce window area if there are dockapps OR minimized windows,
+  // or the bar is hidden and its pager tile sits on top of the dock
+  if(dockcount > 0 || mincount > 0 || !m->showbar) {
     // Set dock geometry (only if dockapps exist)
     if(dockcount > 0) {
       m->dockw = 64;
       m->dockh = m->mh;
       m->dockx = m->mx + m->mw - m->dockw;
-      m->docky = m->my; // full height, the bar floats left of it
+      m->docky = m->my + (m->showbar ? 0 : 64); // full height, the bar floats left of it
     } else {
       m->dockw = 0;
       m->dockh = 0;
@@ -634,7 +640,7 @@ void buttonpress(XEvent *e) {
   }
   if(ev->window == selmon->barwin) {
     i = 0;
-    x = barmargin + 3;
+    x = barmargin + 2;
     do
       x += TEXTW(tags[i]);
     while(ev->x >= x && ++i < LENGTH(tags));
@@ -642,12 +648,20 @@ void buttonpress(XEvent *e) {
       click = ClkTagBar;
       arg.ui = 1 << i;
     }
-    else if(ev->x < x + 2 + 3 + blw)
+    else if(ev->x < x + 1 + 3 + blw)
       click = ClkLtSymbol;
-    else if(ev->x >= selmon->ww - barmargin - 4 - TEXTW(stext))
+    else if(ev->x >= selmon->ww - barmargin - 2 - TEXTW(stext))
       click = ClkStatusText;
     else
       click = ClkWinTitle;
+  }
+  else if(ev->window == selmon->pagerwin) {
+    if(ev->y >= 4 + 3*PAGERCH + 2)
+      click = ClkLtSymbol;
+    else if(ev->x >= 5 && ev->x < 5 + 3*PAGERCW && ev->y >= 5) {
+      click = ClkTagBar;
+      arg.ui = 1 << ((ev->x - 5) / PAGERCW + 3 * ((ev->y - 5) / PAGERCH));
+    }
   }
   else {
     for(m = mons; m; m = m->next) {
@@ -877,6 +891,8 @@ void cleanupmon(Monitor *mon) {
   }
   XUnmapWindow(dpy, mon->barwin);
   XDestroyWindow(dpy, mon->barwin);
+  XUnmapWindow(dpy, mon->pagerwin);
+  XDestroyWindow(dpy, mon->pagerwin);
   free(mon);
 }
 
@@ -1034,7 +1050,6 @@ Monitor *createmon(void) {
     m->pertag->ltidxs[i][0] = m->lt[0];
     m->pertag->ltidxs[i][1] = m->lt[1];
     m->pertag->sellts[i] = m->sellt;
-    m->pertag->showbars[i] = m->showbar;
   }
 
   return m;
@@ -1106,9 +1121,20 @@ void drawbar(Monitor *m) {
   unsigned int i, occ = 0, urg = 0;
   unsigned long *col;
   Client *c;
-  // floating panel: outline + bevel + 1px padding around the wells
+  // floating panel: outline + bevel, wells directly inside the bevel
   // ends before the dock column, if any (m->ww excludes it)
-  XRectangle panel = { barmargin, m->topbar ? barmargin : 0, m->ww - 2*barmargin, dc.h + 6 };
+  XRectangle panel = { barmargin, m->topbar ? barmargin : 0, m->ww - 2*barmargin, dc.h + 4 };
+
+  for(c = m->clients; c; c = c->next) {
+    occ |= c->tags;
+    if(c->isurgent)
+      urg |= c->tags;
+  };
+  if(!m->showbar) {
+    drawpager(m, occ, urg);
+    return;
+  }
+  XUnmapWindow(dpy, m->pagerwin);
 
   XShapeCombineRectangles(dpy, m->barwin, ShapeBounding, 0, 0, &panel, 1, ShapeSet, Unsorted);
   // black outline + 1px bevel, like the window title bars
@@ -1123,23 +1149,18 @@ void drawbar(Monitor *m) {
   XFillRectangle(dpy, dc.drawable, dc.gc, panel.x+2, panel.y+panel.height-2, panel.width-3, 1);
   XFillRectangle(dpy, dc.drawable, dc.gc, panel.x+panel.width-2, panel.y+1, 1, panel.height-2);
 
-  for(c = m->clients; c; c = c->next) {
-    occ |= c->tags;
-    if(c->isurgent)
-      urg |= c->tags;
-  };
-  dc.x = panel.x + 3;
-  dc.y = panel.y + 3;
+  dc.x = panel.x + 2;
+  dc.y = panel.y + 2;
   for(i = 0, w = 0; i < LENGTH(tags); i++)
     w += TEXTW(tags[i]);
-  drawwell(dc.x, dc.y, w, dc.h, dc.norm[ColBG]);
+  drawwell(dc.x, dc.y, w, dc.h, dc.well[ColBG]);
   for(i = 0; i < LENGTH(tags); i++) {
     dc.w = TEXTW(tags[i]);
-    col = m->tagset[m->seltags] & 1 << i ? dc.sel : dc.norm;
+    col = m->tagset[m->seltags] & 1 << i ? dc.sel : dc.well;
     drawtext(tags[i], col, urg & 1 << i, col == dc.sel || urg & 1 << i);
     // in the well tags have no bevel: the square starts at the tag's edge,
     // except on the first tag where the well's own edge is
-    x = (i > 0 && col == dc.norm && !(urg & 1 << i));
+    x = (i > 0 && col == dc.well && !(urg & 1 << i));
     dc.x -= x;
     drawsquare(((m == selmon && selmon->sel && selmon->sel->tags & 1 << i) ||
                 (occ & 1<<i && m->tagset[m->seltags] & 1 << i)),
@@ -1154,9 +1175,8 @@ void drawbar(Monitor *m) {
 
     dc.x += dc.w;
   }
-  // mode between two separators, like the title bar icon
-  dc.x += 2;
-  drawgroove(dc.x, panel.y + 1, panel.height - 2);
+  //dc.x += 1;
+  //drawgroove(dc.x, panel.y + 1, panel.height - 2);
   dc.x += 3;
   dc.w = blw = TEXTW(m->ltsymbol);
   drawtext(m->ltsymbol, dc.sel, False, False);
@@ -1166,21 +1186,21 @@ void drawbar(Monitor *m) {
   x = dc.x;
   /* status is drawn on all monitors */
   dc.w = TEXTW(stext);
-  dc.x = panel.x + panel.width - 4 - dc.w; // 2px from the bevel, the light well edge needs room
+  dc.x = panel.x + panel.width - 2 - dc.w;
   if(dc.x < x) {
     dc.x = x;
-    dc.w = panel.x + panel.width - 4 - x;
+    dc.w = panel.x + panel.width - 2 - x;
   }
-  drawwell(dc.x, dc.y, dc.w, dc.h, dc.norm[ColBG]);
-  drawtext(stext, dc.norm, False, False);
-  drawgroove(dc.x - 2 - 3, panel.y + 1, panel.height - 2);
+  drawwell(dc.x, dc.y, dc.w, dc.h, dc.well[ColBG]);
+  drawtext(stext, dc.well, False, False);
+  //drawgroove(dc.x - 1 - 3, panel.y + 1, panel.height - 2);
   // // Line under status
   // XSetForeground(dpy, dc.gc, dc.sel[ColBorder]);
   // int h1 = dc.font.ascent + dc.font.descent;
   // XFillRectangle(dpy, dc.drawable, dc.gc, dc.x, dc.y+h1+1, dc.w, 1);
 
   // title on the panel between the separators, left out when there is no active window
-  if((dc.w = dc.x - 2 - 3 - x) > dc.h && m->sel) {
+  if((dc.w = dc.x - 1 - 3 - x) > dc.h && m->sel) {
     col = dc.sel;
     // same float mark as the title bar, against the right end of the slot
     if(m->sel->isfloating) {
@@ -1212,6 +1232,73 @@ void drawbars(void) {
     drawbar(m);
 }
 
+// 64x64 tile on top of the dock while the bar is hidden: tags in a 3x3 well, mode below
+void drawpager(Monitor *m, unsigned int occ, unsigned int urg) {
+  int i, cx, cy, y;
+  unsigned long *col, face;
+  Drawable bar = dc.drawable;
+  Pixmap pm = XCreatePixmap(dpy, root, 64, 64, DefaultDepth(dpy, screen));
+
+  drawbeveledbackground(pm, 0, 0, 64, 64, False);
+  dc.drawable = pm;
+  drawwell(4, 4, 3*PAGERCW + 2, 3*PAGERCH + 2, dc.well[ColBG]);
+  for(i = 0; i < LENGTH(tags) && i < 9; i++) {
+    cx = 5 + (i % 3) * PAGERCW;
+    cy = 5 + (i / 3) * PAGERCH;
+    col = m->tagset[m->seltags] & 1 << i ? dc.sel : dc.well;
+    if(col == dc.sel || urg & 1 << i) {
+      // raised key, like the selected tag in the bar
+      face = col[urg & 1 << i ? ColFG : ColBG];
+      XSetForeground(dpy, dc.gc, face);
+      XFillRectangle(dpy, dc.drawable, dc.gc, cx, cy, PAGERCW, PAGERCH);
+      XSetForeground(dpy, dc.gc, multiplycolor(face, 1.55));
+      XFillRectangle(dpy, dc.drawable, dc.gc, cx, cy, PAGERCW, 1);
+      XFillRectangle(dpy, dc.drawable, dc.gc, cx, cy, 1, PAGERCH);
+      XSetForeground(dpy, dc.gc, multiplycolor(face, 0.5));
+      XFillRectangle(dpy, dc.drawable, dc.gc, cx+1, cy+PAGERCH-1, PAGERCW-1, 1);
+      XFillRectangle(dpy, dc.drawable, dc.gc, cx+PAGERCW-1, cy, 1, PAGERCH);
+      dc.x = cx;
+      dc.y = cy;
+    } else {
+      // no bevel in the well: the square sits on the cell's corner
+      dc.x = cx - 1;
+      dc.y = cy - 1;
+    }
+    drawcentered(tags[i], cx, cy, PAGERCW, PAGERCH, col[urg & 1 << i ? ColBG : ColFG]);
+    drawsquare(((m == selmon && selmon->sel && selmon->sel->tags & 1 << i) ||
+                (occ & 1<<i && m->tagset[m->seltags] & 1 << i)),
+               occ & 1 << i, urg & 1 << i, col);
+  }
+  // horizontal version of the bar's separator, mode underneath
+  y = 4 + 3*PAGERCH + 2 + 2;
+  XSetForeground(dpy, dc.gc, multiplycolor(dc.sel[ColBG], 0.5));
+  XFillRectangle(dpy, dc.drawable, dc.gc, 1, y, 62, 1);
+  XSetForeground(dpy, dc.gc, dc.norm[ColBorder]);
+  XFillRectangle(dpy, dc.drawable, dc.gc, 1, y+1, 62, 1);
+  XSetForeground(dpy, dc.gc, multiplycolor(dc.sel[ColBG], 1.55));
+  XFillRectangle(dpy, dc.drawable, dc.gc, 1, y+2, 62, 1);
+  drawcentered(m->ltsymbol, 3, y + 3, 58, 61 - (y + 3), dc.sel[ColFG]);
+  dc.drawable = bar;
+
+  XMoveWindow(dpy, m->pagerwin, m->mx + m->mw - 64, m->my);
+  XMapWindow(dpy, m->pagerwin);
+  XSetWindowBackgroundPixmap(dpy, m->pagerwin, pm);
+  XClearWindow(dpy, m->pagerwin);
+  XFreePixmap(dpy, pm);
+}
+
+void drawcentered(const char *text, int x, int y, int w, int h, unsigned long color) {
+  int len = strlen(text);
+
+  XSetForeground(dpy, dc.gc, color);
+  x += (w - textnw(text, len)) / 2;
+  y += h / 2 - (dc.font.ascent + dc.font.descent) / 2 + dc.font.ascent;
+  if(dc.font.set)
+    XmbDrawString(dpy, dc.drawable, dc.font.set, dc.gc, x, y, text, len);
+  else
+    XDrawString(dpy, dc.drawable, dc.gc, x, y, text, len);
+}
+
 void drawsquare(Bool filled, Bool empty, Bool invert, unsigned long col[ColLast]) {
   int x;
 
@@ -1225,7 +1312,7 @@ void drawsquare(Bool filled, Bool empty, Bool invert, unsigned long col[ColLast]
     XSetForeground(dpy, dc.gc, multiplycolor(col[invert ? ColFG : ColBG], 0.5));
     XFillRectangle(dpy, dc.drawable, dc.gc, dc.x+1, dc.y+1, x+1, 1);
     XFillRectangle(dpy, dc.drawable, dc.gc, dc.x+1, dc.y+1, 1, x+1);
-  } else if(empty && col == dc.norm && !invert) {
+  } else if(empty && col == dc.well && !invert) {
     // raised slate square on the cream well, like the float mark
     XSetForeground(dpy, dc.gc, dc.sel[ColBG]);
     XFillRectangle(dpy, dc.drawable, dc.gc, dc.x+1, dc.y+1, x+1, x+1);
@@ -1274,9 +1361,9 @@ void drawtext(const char *text, unsigned long col[ColLast], Bool invert, Bool bo
   if(box) {
     XSetForeground(dpy, dc.gc, color);
     XFillRectangle(dpy, dc.drawable, dc.gc, dc.x, dc.y, dc.w, dc.h);
-    XSetForeground(dpy, dc.gc, multiplycolor(color, col == dc.norm ? 1 : 1.55));
+    XSetForeground(dpy, dc.gc, multiplycolor(color, col != dc.sel ? 1 : 1.55));
     XDrawRectangle(dpy, dc.drawable, dc.gc, dc.x, dc.y, dc.w-1, dc.h-1);
-    XSetForeground(dpy, dc.gc, multiplycolor(color, col == dc.norm ? 1 : 0.5));
+    XSetForeground(dpy, dc.gc, multiplycolor(color, col != dc.sel ? 1 : 0.5));
     XDrawLine(dpy, dc.drawable, dc.gc, dc.x, dc.y+dc.h-1, dc.x+dc.w, dc.y+dc.h-1);
     XDrawLine(dpy, dc.drawable, dc.gc, dc.x+dc.w-1, dc.y+dc.h-1, dc.x+dc.w-1, dc.y);
   }
@@ -2090,7 +2177,7 @@ void resizeclient(Client *c, int x, int y, int w, int h) {
     gapincr = gapoffset = 0;
   } else {
     /* Remove border and gap if layout is monocle or only one client */
-    if ((!monoclegap || !selmon->showbar) && (selmon->lt[selmon->sellt]->arrange == monocle || n == 1)) {
+    if (!monoclegap && (selmon->lt[selmon->sellt]->arrange == monocle || n == 1)) {
       gapoffset = 0;
       gapincr = 0;
       //wc.border_width = 0;
@@ -2891,7 +2978,7 @@ void setup(void) {
   sw = DisplayWidth(dpy, screen);
   sh = DisplayHeight(dpy, screen);
   dc.h = dc.font.height + 2;
-  bh = dc.h + 6 + barmargin; // floating panel around the wells
+  bh = dc.h + 4 + barmargin; // floating panel around the wells
   updategeom();
   {
     int shape_error_base;
@@ -2924,6 +3011,9 @@ void setup(void) {
   dc.sel[ColBorder] = getcolor(selbordercolor);
   dc.sel[ColBG] = getcolor(selbgcolor);
   dc.sel[ColFG] = getcolor(selfgcolor);
+  dc.well[ColBorder] = dc.norm[ColBorder];
+  dc.well[ColBG] = dc.norm[ColBG];
+  dc.well[ColFG] = dc.norm[ColFG];
   dc.drawable = XCreatePixmap(dpy, root, DisplayWidth(dpy, screen), bh, DefaultDepth(dpy, screen));
   dc.gc = XCreateGC(dpy, root, 0, NULL);
   XSetLineAttributes(dpy, dc.gc, 1, LineSolid, CapButt, JoinMiter);
@@ -3027,7 +3117,7 @@ void tile(Monitor *m) {
 }
 
 void togglebar(const Arg *arg) {
-  selmon->showbar = selmon->pertag->showbars[selmon->pertag->curtag] = !selmon->showbar;
+  selmon->showbar = !selmon->showbar; // per monitor, not per tag
   updatebarpos(selmon);
   updatedockpos(selmon);
   XMoveResizeWindow(dpy, selmon->barwin, selmon->wx_org, selmon->by, selmon->ww_org, bh);
@@ -3196,6 +3286,11 @@ void updatebars(void) {
                               CWOverrideRedirect|CWBackPixmap|CWEventMask, &wa);
     XDefineCursor(dpy, m->barwin, cursor[CurNormal]);
     XMapRaised(dpy, m->barwin);
+    // mapped by drawpager() while the bar is hidden
+    m->pagerwin = XCreateWindow(dpy, root, m->mx + m->mw - 64, m->my, 64, 64, 0, DefaultDepth(dpy, screen),
+                                CopyFromParent, DefaultVisual(dpy, screen),
+                                CWOverrideRedirect|CWBackPixmap|CWEventMask, &wa);
+    XDefineCursor(dpy, m->pagerwin, cursor[CurNormal]);
   }
 }
 
@@ -3436,8 +3531,6 @@ void view(const Arg *arg) {
   selmon->sellt = selmon->pertag->sellts[selmon->pertag->curtag];
   selmon->lt[selmon->sellt] = selmon->pertag->ltidxs[selmon->pertag->curtag][selmon->sellt];
   selmon->lt[selmon->sellt^1] = selmon->pertag->ltidxs[selmon->pertag->curtag][selmon->sellt^1];
-  if (selmon->showbar != selmon->pertag->showbars[selmon->pertag->curtag])
-    togglebar(NULL);
   focus(NULL);
   arrange(selmon);
 }
@@ -3480,7 +3573,7 @@ Monitor *wintomon(Window w) {
   if(w == root && getrootptr(&x, &y))
     return recttomon(x, y, 1, 1);
   for(m = mons; m; m = m->next)
-    if(w == m->barwin)
+    if(w == m->barwin || w == m->pagerwin)
       return m;
   if((c = wintoclient(w)))
     return c->mon;
