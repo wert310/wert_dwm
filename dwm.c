@@ -165,6 +165,7 @@ struct Monitor {
   Monitor *next;
   Window barwin;
   Window pagerwin;         // dock tile with tags and mode while the bar is hidden
+  int tabx, tabw;          // monocle tabs in the bar, tabw == 0 when not shown
   const Layout *lt[2];
   Pertag *pertag;
 };
@@ -652,6 +653,19 @@ void buttonpress(XEvent *e) {
       click = ClkLtSymbol;
     else if(ev->x >= selmon->ww - barmargin - 2 - TEXTW(stext))
       click = ClkStatusText;
+    else if(ev->button == Button1 && selmon->tabw
+            && (int)ev->x >= selmon->tabx && (int)ev->x < selmon->tabx + selmon->tabw) {
+      // monocle tab: focus that window
+      int n, t;
+      for(n = 0, c = nexttiled(selmon->clients); c; c = nexttiled(c->next), n++);
+      t = (ev->x - selmon->tabx) * n / selmon->tabw;
+      for(c = nexttiled(selmon->clients); c && t--; c = nexttiled(c->next));
+      if(c) {
+        focus(c);
+        restack(selmon);
+      }
+      return;
+    }
     else
       click = ClkWinTitle;
   }
@@ -1117,7 +1131,7 @@ Monitor *dirtomon(int dir) {
 }
 
 void drawbar(Monitor *m) {
-  int x, w;
+  int x, w, n, t;
   unsigned int i, occ = 0, urg = 0;
   unsigned long *col;
   Client *c;
@@ -1199,27 +1213,21 @@ void drawbar(Monitor *m) {
   // int h1 = dc.font.ascent + dc.font.descent;
   // XFillRectangle(dpy, dc.drawable, dc.gc, dc.x, dc.y+h1+1, dc.w, 1);
 
-  // title on the panel between the separators, left out when there is no active window
-  if((dc.w = dc.x - 1 - 3 - x) > dc.h && m->sel) {
-    col = dc.sel;
-    // same float mark as the title bar, against the right end of the slot
-    if(m->sel->isfloating) {
-      int fx = x + dc.w - titlepx + 2, fy = dc.y + dc.h/2 - 2;
-      XSetForeground(dpy, dc.gc, multiplycolor(col[ColBG], 1.55));
-      XFillRectangle(dpy, dc.drawable, dc.gc, fx, fy, 5, 1);
-      XFillRectangle(dpy, dc.drawable, dc.gc, fx, fy, 1, 5);
-      XSetForeground(dpy, dc.gc, multiplycolor(col[ColBG], 0.5));
-      XFillRectangle(dpy, dc.drawable, dc.gc, fx, fy + 4, 5, 1);
-      XFillRectangle(dpy, dc.drawable, dc.gc, fx + 4, fy, 1, 5);
+  // monocle with 2+ windows: one tab per window between the separators, otherwise empty
+  m->tabw = 0;
+  for(n = 0, c = nexttiled(m->clients); c; c = nexttiled(c->next), n++);
+  if(m->lt[m->sellt]->arrange == monocle && n > 1 && (w = dc.x - 1 - x) > n * dc.h) {
+    m->tabx = x;
+    m->tabw = w;
+    for(t = 0, c = nexttiled(m->clients); c; c = nexttiled(c->next), t++) {
+      dc.x = x + t * w / n;
+      dc.w = x + (t + 1) * w / n - dc.x - (t < n - 1 ? 3 : 0);
+      if(c == m->sel)
+        drawwell(dc.x, dc.y, dc.w, dc.h, dc.sel[ColBG]);
+      drawtext(c->name, dc.sel, False, False);
+      if(t < n - 1)
+        drawgroove(dc.x + dc.w, panel.y + 1, panel.height - 2);
     }
-    if((w = TEXTW(m->sel->name)) < dc.w - 2*dc.h) {
-      dc.x = x + (dc.w - w) / 2;
-      dc.w = w;
-    } else {
-      dc.x = x;
-      dc.w -= m->sel->isfloating ? dc.h : 0;
-    }
-    drawtext(m->sel->name, col, False, False);
   }
   XCopyArea(dpy, dc.drawable, m->barwin, dc.gc, 0, 0, m->ww_org, bh, 0, 0);
   XSync(dpy, False);
@@ -2065,8 +2073,7 @@ void propertynotify(XEvent *e) {
     if(ev->atom == XA_WM_NAME || ev->atom == netatom[NetWMName]) {
       updatetitle(c);
       setborder(c, STATEAUTO(c));
-      if(c == c->mon->sel)
-        drawbar(c->mon);
+      drawbar(c->mon); // monocle tabs show every window's title
       if(c->tags == 0 && c->minwin != None)
         drawminimizedtile(c);
     }
