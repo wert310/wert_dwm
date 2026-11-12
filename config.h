@@ -66,7 +66,7 @@ static const char *scratchpadcmd[] = { "alacritty", "-o", "window.dimensions.col
 #define CMD(...) { .v = (const char*[]) { __VA_ARGS__, NULL} }
 
 /* commands */
-static const char *dmenucmd[] = { "dmenu_run", "-fn", font, "-nb", normbgcolor, "-nf", normfgcolor, "-sb", selbgcolor, "-sf", selfgcolor, NULL };
+static const char *dmenucmd[] = { "dmenu_run", "-fn", font, "-nb", normbgcolor, "-nf", normfgcolor, "-sb", selbgcolor, "-sf", selfgcolor, "-l", "10", "-p", ">", NULL };
 static const char *termcmd[]  = { "alacritty", NULL };
 
 static Key keys[] = {
