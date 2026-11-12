@@ -166,6 +166,8 @@ struct Monitor {
   Window barwin;
   Window pagerwin;         // dock tile with tags and mode while the bar is hidden
   int tabx, tabw;          // monocle tabs in the bar, tabw == 0 when not shown
+  int scroll;              // scroller: strip offset of the visible area
+  Window scrollwin[2];     // scroller: left/right buttons in the side gaps
   const Layout *lt[2];
   Pertag *pertag;
 };
@@ -217,6 +219,7 @@ static Bool isdockapp(Client *c);
 static void drawsquare(Bool filled, Bool empty, Bool invert, unsigned long col[ColLast]);
 static void drawtext(const char *text, unsigned long col[ColLast], Bool invert, Bool box);
 static void drawwell(int x, int y, int w, int h, unsigned long color);
+static void drawpanel(int x, int y, int w, int h);
 static void drawgroove(int x, int y, int h);
 static void drawbeveledbackground(Drawable d, int x, int y, int w, int h, Bool inverted);
 static void drawwindowicon(Window win, Client *c, int x, int y, int w, int h);
@@ -274,10 +277,13 @@ static void restack(Monitor *m);
 static void run(void);
 static void scan(void);
 static Bool sendevent(Client *c, Atom proto);
+static void scroller(Monitor *m);
+static void scrollbuttons(Monitor *m, Bool left, Bool right);
 static void sendmon(Client *c, Monitor *m);
 static void shapenotify(XEvent *e);
 static void setborder(Client *c, enum BorderType state);
 static void setshape(Client *c);
+static void shaperect(Client *c, XRectangle *r);
 static void setclientstate(Client *c, long state);
 static void setfocus(Client *c);
 static void setfullscreen(Client *c, Bool fullscreen);
@@ -496,12 +502,21 @@ void arrange(Monitor *m) {
 
 void arrangemon(Monitor *m) {
   strncpy(m->ltsymbol, m->lt[m->sellt]->symbol, sizeof m->ltsymbol);
+  if(m->lt[m->sellt]->arrange != scroller)
+    scrollbuttons(m, False, False);
   if(m->lt[m->sellt]->arrange)
     m->lt[m->sellt]->arrange(m);
   restack(m);
 }
 
 void attach(Client *c) {
+  Client *s = c->mon->sel;
+
+  if(c->mon->lt[c->mon->sellt]->arrange == scroller && s && s != c && !s->isdock && ISVISIBLE(s)) {
+    c->next = s->next; /* scroller: new column right after the focused one */
+    s->next = c;
+    return;
+  }
   c->next = c->mon->clients;
   c->mon->clients = c;
 }
@@ -662,12 +677,21 @@ void buttonpress(XEvent *e) {
       for(c = nexttiled(selmon->clients); c && t--; c = nexttiled(c->next));
       if(c) {
         focus(c);
-        restack(selmon);
+        if(selmon->lt[selmon->sellt]->arrange == scroller)
+          arrangemon(selmon);
+        else
+          restack(selmon);
       }
       return;
     }
     else
       click = ClkWinTitle;
+  }
+  else if(ev->window == selmon->scrollwin[0] || ev->window == selmon->scrollwin[1]) {
+    // scroller buttons: move focus one column that way, the scroller follows
+    if(ev->button == Button1)
+      focusstack(&(Arg){ .i = ev->window == selmon->scrollwin[1] ? +1 : -1 });
+    return;
   }
   else if(ev->window == selmon->pagerwin) {
     if(ev->y >= 4 + 3*PAGERCH + 2)
@@ -690,8 +714,14 @@ void buttonpress(XEvent *e) {
   }
   if((c = wintoclient(ev->window))) {
     wasfocused = c == selmon->sel;
-    if(!c->isdock)
+    if(!c->isdock) {
+      XRectangle r;
+
       focus(c);
+      shaperect(c, &r); // scroller: clicking a cut column scrolls it into view
+      if(r.width != c->w + 2)
+        arrangemon(c->mon);
+    }
     if(ev->button == Button1 && CLEANMASK(ev->state) == 0 && !c->isdock) {
       if(overtitleregion(c, ev->x, ev->y)) {
         closehit = overclosebutton(c, ev->x, ev->y);
@@ -907,6 +937,8 @@ void cleanupmon(Monitor *mon) {
   XDestroyWindow(dpy, mon->barwin);
   XUnmapWindow(dpy, mon->pagerwin);
   XDestroyWindow(dpy, mon->pagerwin);
+  XDestroyWindow(dpy, mon->scrollwin[0]);
+  XDestroyWindow(dpy, mon->scrollwin[1]);
   free(mon);
 }
 
@@ -1151,17 +1183,7 @@ void drawbar(Monitor *m) {
   XUnmapWindow(dpy, m->pagerwin);
 
   XShapeCombineRectangles(dpy, m->barwin, ShapeBounding, 0, 0, &panel, 1, ShapeSet, Unsorted);
-  // black outline + 1px bevel, like the window title bars
-  XSetForeground(dpy, dc.gc, dc.norm[ColBorder]);
-  XFillRectangle(dpy, dc.drawable, dc.gc, panel.x, panel.y, panel.width, panel.height);
-  XSetForeground(dpy, dc.gc, dc.sel[ColBG]);
-  XFillRectangle(dpy, dc.drawable, dc.gc, panel.x+1, panel.y+1, panel.width-2, panel.height-2);
-  XSetForeground(dpy, dc.gc, multiplycolor(dc.sel[ColBG], 1.55));
-  XFillRectangle(dpy, dc.drawable, dc.gc, panel.x+1, panel.y+1, panel.width-2, 1);
-  XFillRectangle(dpy, dc.drawable, dc.gc, panel.x+1, panel.y+1, 1, panel.height-2);
-  XSetForeground(dpy, dc.gc, multiplycolor(dc.sel[ColBG], 0.5));
-  XFillRectangle(dpy, dc.drawable, dc.gc, panel.x+2, panel.y+panel.height-2, panel.width-3, 1);
-  XFillRectangle(dpy, dc.drawable, dc.gc, panel.x+panel.width-2, panel.y+1, 1, panel.height-2);
+  drawpanel(panel.x, panel.y, panel.width, panel.height);
 
   dc.x = panel.x + 2;
   dc.y = panel.y + 2;
@@ -1216,7 +1238,8 @@ void drawbar(Monitor *m) {
   // monocle with 2+ windows: one tab per window between the separators, otherwise empty
   m->tabw = 0;
   for(n = 0, c = nexttiled(m->clients); c; c = nexttiled(c->next), n++);
-  if(m->lt[m->sellt]->arrange == monocle && n > 1 && (w = dc.x - 1 - x) > n * dc.h) {
+  if((m->lt[m->sellt]->arrange == monocle || m->lt[m->sellt]->arrange == scroller)
+     && n > 1 && (w = dc.x - 1 - x) > n * dc.h) {
     m->tabx = x;
     m->tabw = w;
     for(t = 0, c = nexttiled(m->clients); c; c = nexttiled(c->next), t++) {
@@ -1349,6 +1372,20 @@ void drawgroove(int x, int y, int h) {
 }
 
 // 1px edges as fills: dc.gc has line width 1, which drops a line's last pixel
+void drawpanel(int x, int y, int w, int h) {
+  // black outline + 1px bevel, like the window title bars
+  XSetForeground(dpy, dc.gc, dc.norm[ColBorder]);
+  XFillRectangle(dpy, dc.drawable, dc.gc, x, y, w, h);
+  XSetForeground(dpy, dc.gc, dc.sel[ColBG]);
+  XFillRectangle(dpy, dc.drawable, dc.gc, x+1, y+1, w-2, h-2);
+  XSetForeground(dpy, dc.gc, multiplycolor(dc.sel[ColBG], 1.55));
+  XFillRectangle(dpy, dc.drawable, dc.gc, x+1, y+1, w-2, 1);
+  XFillRectangle(dpy, dc.drawable, dc.gc, x+1, y+1, 1, h-2);
+  XSetForeground(dpy, dc.gc, multiplycolor(dc.sel[ColBG], 0.5));
+  XFillRectangle(dpy, dc.drawable, dc.gc, x+2, y+h-2, w-3, 1);
+  XFillRectangle(dpy, dc.drawable, dc.gc, x+w-2, y+1, 1, h-2);
+}
+
 void drawwell(int x, int y, int w, int h, unsigned long color) {
   XSetForeground(dpy, dc.gc, color);
   XFillRectangle(dpy, dc.drawable, dc.gc, x, y, w, h);
@@ -1512,7 +1549,10 @@ void focusstack(const Arg *arg) {
   }
   if(c) {
     focus(c);
-    restack(selmon);
+    if(selmon->lt[selmon->sellt]->arrange == scroller)
+      arrangemon(selmon);
+    else
+      restack(selmon);
   }
 }
 
@@ -2093,6 +2133,7 @@ Bool bordershapematches(Client *c) {
   int default_x, default_y, default_w, default_h;
   int shape_x, shape_y, shape_w, shape_h;
   int want_x1, want_y1, want_x2, want_y2;
+  XRectangle r;
 
   if(shape_event_base < 0 || !c || c->isdock || c->w <= 0 || c->h <= 0)
     return True;
@@ -2107,10 +2148,8 @@ Bool bordershapematches(Client *c) {
   default_w = c->w + 2 * c->bw;
   default_h = c->h + 2 * c->bw;
 
-  shape_x = -1;
-  shape_y = -(int) borderpx;
-  shape_w = c->w + 2;
-  shape_h = c->h + titlepx + bottompx + 4;
+  shaperect(c, &r);
+  shape_x = r.x; shape_y = r.y; shape_w = r.width; shape_h = r.height;
 
   want_x1 = MAX(default_x, shape_x);
   want_y1 = MAX(default_y, shape_y);
@@ -2667,16 +2706,31 @@ void restorespecificminimized(const Arg *arg) {
   if(c) restoreminimized(c);
 }
 
+void shaperect(Client *c, XRectangle *r) {
+  int x1, x2;
+
+  r->x = -1;
+  r->y = (int) -borderpx;
+  r->width = c->w + 2;
+  r->height = c->h + titlepx+2 + bottompx+2;
+  if(!c->isfloating && c->mon->lt[c->mon->sellt]->arrange == scroller) {
+    // cut what is outside the side gaps (other monitor, dock, buttons), relative to inside the border
+    x1 = MAX(r->x, c->mon->wx + (int)gappx - (c->x + c->bw));
+    x2 = MIN(r->x + r->width, c->mon->wx + c->mon->ww - (int)gappx - (c->x + c->bw));
+    if(x2 > x1) { // never empty: bordershapematches() would never match and shapenotify() would loop
+      r->x = x1;
+      r->width = x2 - x1;
+    }
+  }
+}
+
 void setshape(Client *c) {
   XRectangle r;
 
   if(c->w <= 0 || c->h <= 0)
     return;
 
-  r.x = -1;
-  r.y = (int) -borderpx;
-  r.width = c->w + 2;
-  r.height = c->h + titlepx+2 + bottompx+2;
+  shaperect(c, &r);
   XShapeCombineRectangles(dpy, c->win, ShapeBounding, 0, 0, &r, 1, ShapeSet, Unsorted);
 }
 
@@ -2944,15 +2998,12 @@ void setfullscreen(Client *c, Bool fullscreen) {
 }
 
 void setlayout(const Arg *arg) {
-  if(!arg || !arg->v || arg->v != selmon->lt[selmon->sellt]) {
-    selmon->pertag->sellts[selmon->pertag->curtag] ^= 1;
-    selmon->sellt = selmon->pertag->sellts[selmon->pertag->curtag];
-  }
-  if(arg && arg->v) {
-    selmon->pertag->ltidxs[selmon->pertag->curtag][selmon->sellt] = (Layout *)arg->v;
-    selmon->lt[selmon->sellt] = selmon->pertag->ltidxs[selmon->pertag->curtag][selmon->sellt];
-  }
-  strncpy(selmon->ltsymbol, selmon->lt[selmon->sellt]->symbol, sizeof selmon->ltsymbol);
+  /* no layout given: cycle to the next one */
+  const Layout *l = arg && arg->v ? arg->v
+                  : &layouts[(selmon->lt[selmon->sellt] - layouts + 1) % LENGTH(layouts)];
+
+  selmon->lt[selmon->sellt] = selmon->pertag->ltidxs[selmon->pertag->curtag][selmon->sellt] = l;
+  strncpy(selmon->ltsymbol, l->symbol, sizeof selmon->ltsymbol);
   if(selmon->sel)
     arrange(selmon);
   else
@@ -3046,8 +3097,10 @@ void showhide(Client *c) {
     return;
   if(ISVISIBLE(c)) { /* show clients top down */
     XMoveWindow(dpy, c->win, c->x, c->y);
-    if((!c->mon->lt[c->mon->sellt]->arrange || c->isfloating) && !c->isfullscreen)
+    if((!c->mon->lt[c->mon->sellt]->arrange || c->isfloating) && !c->isfullscreen) {
       resize(c, c->x, c->y, c->w, c->h, False);
+      setshape(c); // drop the scroller clip, resize() skips unchanged geometry
+    }
     showhide(c->snext);
   }
   else { /* hide clients bottom up */
@@ -3121,6 +3174,57 @@ void tile(Monitor *m) {
       resize(c, m->wx + mw - gappx - (c->bw-1), m->wy + ty, m->ww - mw - 2 + gappx, h - c->bw - (bottompx+2), False);
       ty += HEIGHT(c);
     }
+}
+
+/* columns of width mfact in a strip scrolled just enough to keep the focused one visible */
+void scroller(Monitor *m) {
+  int i, n, a = 0, cw, x, vw = m->ww - gappx;
+  Client *c, *s;
+
+  for(s = m->stack; s && (s->isfloating || !ISVISIBLE(s) || s->isdock); s = s->snext);
+  for(n = 0, c = nexttiled(m->clients); c; c = nexttiled(c->next), n++)
+    if(c == s)
+      a = n;
+  cw = n == 1 ? vw : vw * m->mfact;
+  if(a * cw < m->scroll)
+    m->scroll = a * cw;
+  else if((a + 1) * cw > m->scroll + vw)
+    m->scroll = (a + 1) * cw - vw;
+  m->scroll = MAX(0, MIN(m->scroll, n * cw - vw));
+  for(i = 0, c = nexttiled(m->clients); c; c = nexttiled(c->next), i++) {
+    x = i * cw - m->scroll;
+    if(x + cw <= (int)gappx || x + (int)gappx >= vw) { // nothing on screen: hide like showhide()
+      c->x = WIDTH(c) * -2;
+      XMoveWindow(dpy, c->win, c->x, c->y);
+    }
+    else // partly visible columns are cut by shaperect()
+      resize(c, m->wx + x - (c->bw-1), m->wy, cw + gappx - 2, m->wh - c->bw - (bottompx+2), False);
+  }
+  scrollbuttons(m, m->scroll > 0, m->scroll < n * cw - vw);
+}
+
+/* bar styled buttons filling the side gaps up to the columns, as tall as them */
+void scrollbuttons(Monitor *m, Bool left, Bool right) {
+  int i, w = (int)gappx - (int)barmargin, h = m->wh - 2*(int)gappx;
+  Drawable bar = dc.drawable;
+  Pixmap pm;
+
+  for(i = 0; i < 2; i++) {
+    if(!(i ? right : left) || w <= 0 || h <= 0) {
+      XUnmapWindow(dpy, m->scrollwin[i]);
+      continue;
+    }
+    pm = XCreatePixmap(dpy, root, w, h, DefaultDepth(dpy, screen));
+    dc.drawable = pm;
+    drawpanel(0, 0, w, h);
+    drawcentered(i ? ">" : "<", 0, 0, w, h, dc.sel[ColFG]);
+    dc.drawable = bar;
+    XMoveResizeWindow(dpy, m->scrollwin[i], m->wx + (i ? m->ww - (int)gappx : (int)barmargin), m->wy + gappx, w, h);
+    XSetWindowBackgroundPixmap(dpy, m->scrollwin[i], pm);
+    XClearWindow(dpy, m->scrollwin[i]);
+    XFreePixmap(dpy, pm);
+    XMapWindow(dpy, m->scrollwin[i]);
+  }
 }
 
 void togglebar(const Arg *arg) {
@@ -3281,6 +3385,7 @@ void unmapnotify(XEvent *e) {
 
 void updatebars(void) {
   Monitor *m;
+  int i;
   XSetWindowAttributes wa = {
     .override_redirect = True,
     .background_pixmap = ParentRelative,
@@ -3298,6 +3403,13 @@ void updatebars(void) {
                                 CopyFromParent, DefaultVisual(dpy, screen),
                                 CWOverrideRedirect|CWBackPixmap|CWEventMask, &wa);
     XDefineCursor(dpy, m->pagerwin, cursor[CurNormal]);
+    // mapped by scrollbuttons() in the scroller layout
+    for(i = 0; i < 2; i++) {
+      m->scrollwin[i] = XCreateWindow(dpy, root, 0, 0, 1, 1, 0, DefaultDepth(dpy, screen),
+                                      CopyFromParent, DefaultVisual(dpy, screen),
+                                      CWOverrideRedirect|CWBackPixmap|CWEventMask, &wa);
+      XDefineCursor(dpy, m->scrollwin[i], cursor[CurNormal]);
+    }
   }
 }
 
@@ -3580,7 +3692,7 @@ Monitor *wintomon(Window w) {
   if(w == root && getrootptr(&x, &y))
     return recttomon(x, y, 1, 1);
   for(m = mons; m; m = m->next)
-    if(w == m->barwin || w == m->pagerwin)
+    if(w == m->barwin || w == m->pagerwin || w == m->scrollwin[0] || w == m->scrollwin[1])
       return m;
   if((c = wintoclient(w)))
     return c->mon;
