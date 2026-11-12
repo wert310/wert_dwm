@@ -70,7 +70,7 @@ enum { ColBorder, ColFG, ColBG, ColLast };              /* color */
 enum { NetSupported, NetWMName, NetWMState,
        NetWMFullscreen, NetActiveWindow, NetWMWindowType,
        NetWMWindowTypeDialog, NetWMIcon, NetLast };     /* EWMH atoms */
-enum { WMProtocols, WMDelete, WMState, WMTakeFocus, WMLast }; /* default atoms */
+enum { WMProtocols, WMDelete, WMState, WMTakeFocus, WMClient, WMLast }; /* default atoms */
 enum { ClkTagBar, ClkLtSymbol, ClkStatusText, ClkWinTitle,
        ClkClientWin, ClkRootWin, ClkLast };             /* clicks */
 enum BorderType { StateNormal, StateFocused };
@@ -286,6 +286,7 @@ static void setborder(Client *c, enum BorderType state);
 static void setshape(Client *c);
 static void shaperect(Client *c, XRectangle *r);
 static void setclientstate(Client *c, long state);
+static void persist(Client *c);
 static void setfocus(Client *c);
 static void setfullscreen(Client *c, Bool fullscreen);
 static void setlayout(const Arg *arg);
@@ -891,12 +892,6 @@ void cleanup(void) {
 
   view(&a);
   selmon->lt[selmon->sellt] = &foo;
-  for(m = mons; m; m = m->next) {
-    while(m->dock) {
-      c = m->dock;
-      unmanage(c, False);
-    }
-  }
   for(m = mons; m; m = m->next) {
     while(m->minimized) {
       c = m->minimized;
@@ -1830,8 +1825,10 @@ Bool overtitleregion(Client *c, int x, int y) {
 
 void manage(Window w, XWindowAttributes *wa) {
   Client *c, *t = NULL;
+  Monitor *m;
   Window trans = None;
   XWindowChanges wc;
+  Atom da; int di; unsigned long n, dl; long *p = NULL; // restore from persist()
 
   if(!(c = calloc(1, sizeof(Client))))
     die("fatal: could not malloc() %u bytes\n", sizeof(Client));
@@ -1870,6 +1867,7 @@ void manage(Window w, XWindowAttributes *wa) {
     }
     if(wmhints) XFree(wmhints);
 
+    setclientstate(c, IconicState); // on dockmain: scan() adopts it again after a restart
     c->win = createdockparent(c);
 
     // Center dockapp if its actual size is smaller than 64x64
@@ -1901,6 +1899,17 @@ void manage(Window w, XWindowAttributes *wa) {
   else {
     applyrules(c);
   }
+  if(XGetWindowProperty(dpy, w, wmatom[WMClient], 0, 7, False, XA_CARDINAL, &da, &di, &n, &dl,
+                        (unsigned char **)&p) == Success && p && n == 7) { // saved by persist() before a restart
+    c->tags = p[0];
+    for(m = mons; m; m = m->next)
+      if(m->num == p[1])
+        c->mon = m;
+    if((c->isfloating = p[2])) {
+      c->x = p[3]; c->y = p[4]; c->w = p[5]; c->h = p[6];
+    }
+  }
+  if(p) XFree(p);
 
   if(c->x + WIDTH(c) > c->mon->mx + c->mon->mw)
     c->x = c->mon->mx + c->mon->mw - WIDTH(c);
@@ -1911,7 +1920,7 @@ void manage(Window w, XWindowAttributes *wa) {
                     && (c->x + (c->w / 2) < c->mon->wx + c->mon->ww)) ? bh : c->mon->my);
   c->bw = borderpx;
 
-  if (!strcmp(c->name, scratchpadname)) {
+  if (c->tags != scratchtag && !strcmp(c->name, scratchpadname)) { // not when restored
     c->mon->tagset[c->mon->seltags] |= c->tags = scratchtag;
     c->isfloating = True;
     c->x = c->mon->wx + (c->mon->ww / 2 - WIDTH(c) / 2);
@@ -1943,6 +1952,7 @@ void manage(Window w, XWindowAttributes *wa) {
   arrange(c->mon);
   XMapWindow(dpy, c->win);
   focus(NULL);
+  if(!c->tags) { c->tags = 1; minimize(c); } // restored minimized, minimize() wants it visible first
 }
 
 void mappingnotify(XEvent *e) {
@@ -2245,6 +2255,7 @@ void resizeclient(Client *c, int x, int y, int w, int h) {
 
   XConfigureWindow(dpy, c->win, CWX|CWY|CWWidth|CWHeight|CWBorderWidth, &wc);
   configure(c);
+  persist(c); // float geometry
   XSync(dpy, False);
 }
 
@@ -2333,18 +2344,19 @@ void run(void) {
 }
 
 void scan(void) {
-  unsigned int i, num;
+  unsigned int i, j, num;
   Window d1, d2, *wins = NULL;
   XWindowAttributes wa;
 
   if(XQueryTree(dpy, root, &d1, &d2, &wins, &num)) {
-    for(i = 0; i < num; i++) {
-      if(!XGetWindowAttributes(dpy, wins[i], &wa)
-         || wa.override_redirect || XGetTransientForHint(dpy, wins[i], &d1))
-        continue;
-      if(wa.map_state == IsViewable || getstate(wins[i]) == IconicState)
-        manage(wins[i], &wa);
-    }
+    for(j = 0; j < 2; j++) /* iconic first: dockapps take back their icon windows left on root */
+      for(i = 0; i < num; i++) {
+        if(!XGetWindowAttributes(dpy, wins[i], &wa) || wintoclient(wins[i])
+           || wa.override_redirect || XGetTransientForHint(dpy, wins[i], &d1))
+          continue;
+        if(j ? wa.map_state == IsViewable : getstate(wins[i]) == IconicState)
+          manage(wins[i], &wa);
+      }
     for(i = 0; i < num; i++) { /* now the transients */
       if(!XGetWindowAttributes(dpy, wins[i], &wa))
         continue;
@@ -2464,7 +2476,8 @@ static Window createdockparent(Client *c) {
   // Draw beveled background
   drawdockbg(parent);
 
-  // Reparent dockicon into the parent at (0,0)
+  // Reparent dockicon into the parent at (0,0), X gives it back to root if dwm exits or dies
+  XAddToSaveSet(dpy, c->dockicon);
   XReparentWindow(dpy, c->dockicon, parent, 0, 0);
   XRaiseWindow(dpy, c->dockicon);
 
@@ -2941,6 +2954,14 @@ void setclientstate(Client *c, long state) {
                   PropModeReplace, (unsigned char *)data, 2);
 }
 
+/* kept on the window itself, so manage() can restore it after a restart or a crash */
+void persist(Client *c) {
+  long data[] = { c->tags, c->mon->num, c->isfullscreen ? c->oldstate : c->isfloating, c->x, c->y, c->w, c->h };
+
+  XChangeProperty(dpy, c->win, wmatom[WMClient], XA_CARDINAL, 32,
+                  PropModeReplace, (unsigned char *)data, 7);
+}
+
 Bool sendevent(Client *c, Atom proto) {
   int n;
   Atom *protocols;
@@ -3107,6 +3128,7 @@ void setup(void) {
   wmatom[WMDelete] = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
   wmatom[WMState] = XInternAtom(dpy, "WM_STATE", False);
   wmatom[WMTakeFocus] = XInternAtom(dpy, "WM_TAKE_FOCUS", False);
+  wmatom[WMClient] = XInternAtom(dpy, "_DWM_CLIENT", False);
   netatom[NetActiveWindow] = XInternAtom(dpy, "_NET_ACTIVE_WINDOW", False);
   netatom[NetSupported] = XInternAtom(dpy, "_NET_SUPPORTED", False);
   netatom[NetWMName] = XInternAtom(dpy, "_NET_WM_NAME", False);
@@ -3152,6 +3174,7 @@ void setup(void) {
 void showhide(Client *c) {
   if(!c)
     return;
+  persist(c); // every arrange: catches tag, monitor, floating and minimize changes
   if(ISVISIBLE(c)) { /* show clients top down */
     XMoveWindow(dpy, c->win, c->x, c->y);
     if((!c->mon->lt[c->mon->sellt]->arrange || c->isfloating) && !c->isfullscreen) {
@@ -3432,7 +3455,8 @@ void unmapnotify(XEvent *e) {
   Client *c;
   XUnmapEvent *ev = &e->xunmap;
 
-  if((c = wintoclient(ev->window))) {
+  // a dockicon is unmapped when re-adopted after a restart, docks go away on DestroyNotify
+  if((c = wintoclient(ev->window)) && !(c->isdock && ev->window == c->dockicon)) {
     if(ev->send_event)
       setclientstate(c, WithdrawnState);
     else
