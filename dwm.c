@@ -247,6 +247,7 @@ static void incnmaster(const Arg *arg);
 static void initfont(const char *fontstr);
 static void keypress(XEvent *e);
 static void killclient(const Arg *arg);
+static void layoutmenu(const Arg *arg);
 static void grabbarcursor(Client *c);
 static void leavenotify(XEvent *e);
 static void ungrabbarcursor(void);
@@ -2998,16 +2999,68 @@ void setfullscreen(Client *c, Bool fullscreen) {
 }
 
 void setlayout(const Arg *arg) {
-  /* no layout given: cycle to the next one */
-  const Layout *l = arg && arg->v ? arg->v
-                  : &layouts[(selmon->lt[selmon->sellt] - layouts + 1) % LENGTH(layouts)];
-
-  selmon->lt[selmon->sellt] = selmon->pertag->ltidxs[selmon->pertag->curtag][selmon->sellt] = l;
-  strncpy(selmon->ltsymbol, l->symbol, sizeof selmon->ltsymbol);
+  if(!arg || !arg->v || arg->v != selmon->lt[selmon->sellt]) {
+    selmon->pertag->sellts[selmon->pertag->curtag] ^= 1;
+    selmon->sellt = selmon->pertag->sellts[selmon->pertag->curtag];
+  }
+  if(arg && arg->v) {
+    selmon->pertag->ltidxs[selmon->pertag->curtag][selmon->sellt] = (Layout *)arg->v;
+    selmon->lt[selmon->sellt] = selmon->pertag->ltidxs[selmon->pertag->curtag][selmon->sellt];
+  }
+  strncpy(selmon->ltsymbol, selmon->lt[selmon->sellt]->symbol, sizeof selmon->ltsymbol);
   if(selmon->sel)
     arrange(selmon);
   else
     drawbar(selmon);
+}
+
+/* popup at the pointer listing the layouts, a click picks one on release, release outside cancels */
+void layoutmenu(const Arg *arg) {
+  int i, x, y, w = 0, h, hl = -1, drawn = -2, pressed = 0;
+  XSetWindowAttributes wa = { .override_redirect = True };
+  Drawable bar = dc.drawable;
+  Window win;
+  XEvent ev;
+
+  if(!getrootptr(&x, &y))
+    return;
+  for(i = 0; i < LENGTH(layouts); i++)
+    w = MAX(w, TEXTW(layouts[i].symbol) + 4);
+  h = LENGTH(layouts) * dc.h + 4;
+  x = MIN(x, selmon->mx + selmon->mw - w);
+  y = MIN(y, selmon->my + selmon->mh - h);
+  win = XCreateWindow(dpy, root, x, y, w, h, 0, DefaultDepth(dpy, screen), CopyFromParent,
+                      DefaultVisual(dpy, screen), CWOverrideRedirect, &wa);
+  XMapRaised(dpy, win);
+  if(XGrabPointer(dpy, root, False, MOUSEMASK, GrabModeAsync, GrabModeAsync,
+                  None, cursor[CurNormal], CurrentTime) == GrabSuccess)
+    do {
+      if(hl != drawn) { // hovered row inverted, current layout raised like the selected tag
+        dc.drawable = XCreatePixmap(dpy, root, w, h, DefaultDepth(dpy, screen));
+        drawpanel(0, 0, w, h);
+        for(i = 0, dc.x = 2, dc.w = w - 4; i < LENGTH(layouts); i++) {
+          dc.y = 2 + i * dc.h;
+          drawtext(layouts[i].symbol, dc.sel, i == hl, i == hl || &layouts[i] == selmon->lt[selmon->sellt]);
+        }
+        XSetWindowBackgroundPixmap(dpy, win, dc.drawable);
+        XClearWindow(dpy, win);
+        XFreePixmap(dpy, dc.drawable);
+        dc.drawable = bar;
+        drawn = hl;
+      }
+      XMaskEvent(dpy, MOUSEMASK|ExposureMask|SubstructureRedirectMask, &ev);
+      if(ev.type == ConfigureRequest || ev.type == Expose || ev.type == MapRequest)
+        handler[ev.type](&ev);
+      else { // motion and button events share the x_root/y_root layout
+        i = ev.xmotion.y_root - y - 2;
+        hl = ev.xmotion.x_root >= x && ev.xmotion.x_root < x + w && i >= 0 && i < LENGTH(layouts) * dc.h ? i / dc.h : -1;
+        pressed |= ev.type == ButtonPress; // ignore the release of the opening click
+      }
+    } while(ev.type != ButtonRelease || !pressed);
+  XUngrabPointer(dpy, CurrentTime);
+  XDestroyWindow(dpy, win);
+  if(pressed && hl >= 0)
+    setlayout(&(Arg){ .v = &layouts[hl] });
 }
 
 /* arg > 1.0 will set mfact absolutly */
