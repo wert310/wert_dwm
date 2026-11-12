@@ -689,9 +689,15 @@ void buttonpress(XEvent *e) {
       click = ClkWinTitle;
   }
   else if(ev->window == selmon->scrollwin[0] || ev->window == selmon->scrollwin[1]) {
-    // scroller buttons: move focus one column that way, the scroller follows
-    if(ev->button == Button1)
-      focusstack(&(Arg){ .i = ev->window == selmon->scrollwin[1] ? +1 : -1 });
+    // scroller buttons: focus the column next to the one the scroller follows
+    Client *s, *p;
+
+    for(s = selmon->stack; s && (s->isfloating || !ISVISIBLE(s)); s = s->snext);
+    for(p = NULL, c = nexttiled(selmon->clients); c && c != s; p = c, c = nexttiled(c->next));
+    if(ev->button == Button1 && (c = ev->window == selmon->scrollwin[1] ? (c ? nexttiled(c->next) : NULL) : p)) {
+      focus(c);
+      arrangemon(selmon);
+    }
     return;
   }
   else if(ev->window == selmon->pagerwin) {
@@ -715,14 +721,8 @@ void buttonpress(XEvent *e) {
   }
   if((c = wintoclient(ev->window))) {
     wasfocused = c == selmon->sel;
-    if(!c->isdock) {
-      XRectangle r;
-
+    if(!c->isdock)
       focus(c);
-      shaperect(c, &r); // scroller: clicking a cut column scrolls it into view
-      if(r.width != c->w + 2)
-        arrangemon(c->mon);
-    }
     if(ev->button == Button1 && CLEANMASK(ev->state) == 0 && !c->isdock) {
       if(overtitleregion(c, ev->x, ev->y)) {
         closehit = overclosebutton(c, ev->x, ev->y);
@@ -1482,6 +1482,8 @@ void expose(XEvent *e) {
 }
 
 void focus(Client *c) {
+  XRectangle r;
+
   if(!c || !ISVISIBLE(c)) {
     for(c = selmon->stack; c && (!ISVISIBLE(c) || c->isdock); c = c->snext);
     if(c && c->isdock)
@@ -1507,6 +1509,8 @@ void focus(Client *c) {
   else
     XSetInputFocus(dpy, root, RevertToPointerRoot, CurrentTime);
   selmon->sel = c;
+  if(c && (shaperect(c, &r), r.width != c->w + 2)) // scroller: a cut column scrolls into view
+    arrangemon(c->mon);
   drawbars();
 }
 
