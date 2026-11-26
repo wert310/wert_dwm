@@ -2,17 +2,12 @@
 
 cputnik & sleep 1
 
-nix shell \
-  /home/wert310/repos/dockapps#wmifs \
-  /home/wert310/repos/dockapps#wmmemload \
-  /home/wert310/repos/dockapps#wmMatrix \
-  /home/wert310/repos/dockapps#wmCalClock \
-  --command sh -c '
+nix shell "$HOME/.dwm#dockapps" --command sh -c '
     wmifs -i wlp59s0 &
     sleep 1
     wmmemload &
     sleep 1
-    wmMatrix -c "/home/wert310/.dwm/lock.sh" -cr "systemctl suspend" &
+    wmMatrix -c "$HOME/.dwm/lock.sh" -cr "systemctl suspend" &
     sleep 1
     wmCalClock &
   '
@@ -20,10 +15,10 @@ sleep 1
 
 wmtama -r ~/tama.bin & sleep 1
 
-nix-shell -p python3 python3Packages.xlib python3Packages.pillow python3Packages.cairosvg --run '
-  python ~/.dwm/dockmenu.py -b0 firefox "firefox" -b1 Alacritty "alacritty" -b2 emacs "emacs" &
+nix shell "$HOME/.dwm#dockmenu" --command sh -c '
+  python ~/.dwm/dockmenu.py -b0 firefox "firefox" -b1 Alacritty "alacritty" -b2 emacs "emacs" -b3 ~/.dwm/icons/source-pick-symbolic.svg arandr  &
   sleep 1
-  python ~/.dwm/dockmenu.py -b0 ~/.dwm/icons/external-display-symbolic.svg ~/.screenlayout/office3.sh -b1 ~/.dwm/icons/joined-displays-symbolic.svg ~/.screenlayout/home.sh -b2 ~/.dwm/icons/single-display-symbolic.svg ~/.screenlayout/laptop.sh -b3 ~/.dwm/icons/source-pick-symbolic.svg arandr &
+  python ~/.dwm/dockmenu.py -b0 ~/.dwm/icons/external-display-symbolic.svg ~/.screenlayout/office3.sh -b1 ~/.dwm/icons/joined-displays-symbolic.svg ~/.screenlayout/home.sh -b3 ~/.dwm/icons/single-display-symbolic.svg ~/.screenlayout/laptop.sh -b2 ~/.dwm/icons/display-symbolic.svg ~/.screenlayout/mirror.sh &
 '
 sleep 1
 

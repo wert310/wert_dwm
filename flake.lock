@@ -1,0 +1,44 @@
+{
+  "nodes": {
+    "dockapps-src": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1775999126,
+        "narHash": "sha256-D1a3t2Gk4dH1cxHxuheCCmZ0gh4bvLRWoGew/rFOfVo=",
+        "ref": "refs/heads/master",
+        "rev": "251e851a9d59d8bd0263ba1eebe08196f98f6d0b",
+        "revCount": 1420,
+        "type": "git",
+        "url": "https://repo.or.cz/dockapps.git"
+      },
+      "original": {
+        "type": "git",
+        "url": "https://repo.or.cz/dockapps.git"
+      }
+    },
+    "nixpkgs": {
+      "locked": {
+        "lastModified": 1776877367,
+        "narHash": "sha256-EHq1/OX139R1RvBzOJ0aMRT3xnWyqtHBRUBuO1gFzjI=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "0726a0ecb6d4e08f6adced58726b95db924cef57",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "root": {
+      "inputs": {
+        "dockapps-src": "dockapps-src",
+        "nixpkgs": "nixpkgs"
+      }
+    }
+  },
+  "root": "root",
+  "version": 7
+}
