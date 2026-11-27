@@ -1,8 +1,5 @@
 #!/usr/bin/env bash
 
-# wert_dwm startup script
-if [ -e /home/wert310/.nix-profile/etc/profile.d/nix.sh ]; then . /home/wert310/.nix-profile/etc/profile.d/nix.sh; fi # added by Nix installer
-
 export QT_QPA_PLATFORMTHEME="qt5ct"
 export QT_AUTO_SCREEN_SCALE_FACTOR=0
 export MOZ_USE_XINPUT2=1
@@ -23,7 +20,7 @@ dunst -conf ~/.dwm/config/dunstrc &
 [[ -e ~/.fehbg ]] && ~/.fehbg || feh --bg-scale ~/.dwm/images/bg.jpg
 
 ~/.dwm/dwm-statusbar &
-( sleep 2; ~/.dwm/dwm-dock; ) &
+~/.dwm/dwm-dock &
 while true; do
   ~/.dwm/dwm 2>&1 >>  ~/.dwm.log
 done
